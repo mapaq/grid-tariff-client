@@ -46,6 +46,15 @@ const tariffs = [
     fixedPrice: { components: [{ name: 'Mätavgift', type: 'public', validPeriod: vp('2026-12-01', '2028-01-01'), price: price(743), pricedPeriod: 'P1Y' }] },
     energyPrice: empty, powerPrice: empty }),
 ];
+// extra tariffer för historiktesterna (läggs bara till när withHistory är på, så övriga tester påverkas inte)
+const dyn = (name, product, p) => ({ name, type: 'dynamic', reference: 'hourly', validPeriod: p, price: null, unit: 'kW', url: '/prices?product=' + product, recurringPeriods: null });
+const histTariff = (name, product, comps) => base(name, product, vp('2026-01-01', '2028-01-01'), { billingPeriod: null, fixedPrice: { components: [] }, energyPrice: empty, powerPrice: { components: comps } });
+const histTariffs = [
+  histTariff('Hist A: två perioder', 'GNHIST', [dyn('Timpris gammal', 'GNHIST', vp('2026-01-01', '2026-12-01')), dyn('Timpris ny', 'GNHIST', vp('2026-12-01', '2028-01-01'))]),
+  histTariff('Hist B: komponent börjar senare', 'GNLATE', [dyn('Timpris sent', 'GNLATE', vp('2026-11-25', '2028-01-01'))]),
+  histTariff('Hist C: date-anrop ger fel, standardperioden har dagen', 'GNDEF', [dyn('Timpris standardperiod', 'GNDEF', vp('2026-01-01', '2028-01-01'))]),
+  histTariff('Hist D: date-anrop ger fel, standardperioden saknar dagen', 'GNERR', [dyn('Timpris fel', 'GNERR', vp('2026-01-01', '2028-01-01'))]),
+];
 const calendarPatterns = [
   { reference: 'weekdays', frequency: 'P1W', days: [1, 2, 3, 4, 5], dates: [] },
   { reference: 'weekends', frequency: 'P1W', days: [6, 7], dates: [] },
@@ -92,14 +101,16 @@ const ok = (cond, msg) => { console.log((cond ? '  PASS ' : '  FAIL ') + msg); i
 
 async function suite() {
   const els = {}, fetchLog = [];
-  let uatFailure = 'cors';
+  let uatFailure = 'cors', withHistory = false;
+  let NOW = Date.parse('2026-10-26T12:00:00+01:00');   // fast klocka: "idag" är 2026-10-26
+  class FakeDate extends Date { constructor(...a) { if (a.length) super(...a); else super(NOW); } static now() { return NOW; } }
   const listeners = {};
   const el = () => ({ innerHTML: '', className: '', value: '', style: {}, isConnected: true, dataset: {}, attrs: {}, setAttribute(k, v) { this.attrs[k] = v; } });
   const get = k => els[k] || (els[k] = el());
   let pricesShape = 'nested';
   const reply = (status, obj) => ({ ok: status < 400, status, text: async () => JSON.stringify(obj), json: async () => obj });
   const ctx = vm.createContext({
-    console, URL, URLSearchParams, Intl, Date, Math, JSON, Object, Array, String, Number, Promise, setTimeout, clearTimeout, isNaN,
+    console, URL, URLSearchParams, Intl, Date: FakeDate, Math, JSON, Object, Array, String, Number, Promise, setTimeout, clearTimeout, isNaN,
     document: { body: { className: '' }, querySelector: s => get(s), querySelectorAll: () => [], getElementById: id => get('#' + id) },
     localStorage: { getItem: () => null, setItem() {} },
     location: { protocol: 'http:', search: '' },
@@ -111,10 +122,15 @@ async function suite() {
         if (uatFailure === 'cors') throw new TypeError('Failed to fetch');   // så ser CORS-blockering ut för sidan
         return reply(503, { detail: 'Service Unavailable' });
       }
-      if (url === PROD + 'tariffs') return reply(200, { tariffs, calendarPatterns });
+      if (url === PROD + 'tariffs') return reply(200, { tariffs: withHistory ? [...tariffs, ...histTariffs] : tariffs, calendarPatterns });
       if (url === PROD + 'info') return reply(200, info);
       if (url.startsWith(PROD + 'prices?')) {
         const q = new URLSearchParams(url.split('?')[1]);
+        const prod = q.get('product');
+        if (prod === 'GNDEF' || prod === 'GNERR') {   // API:t vill inte svara på date-anrop, men standardperioden finns
+          if (q.get('date')) return reply(400, { detail: 'Datum utanför tillåtet intervall' });
+          return reply(200, prod === 'GNDEF' ? pricesFor(DAY, pricesShape) : { prices: [] });
+        }
         // med date: bara det dygnet; utan date: standardperioden (här: dygnet DAY)
         return reply(200, !q.get('date') || q.get('date') === DAY ? pricesFor(DAY, pricesShape) : { prices: [] });
       }
@@ -239,6 +255,25 @@ async function suite() {
   ok(get('#filterCnt').textContent === '2', 'märket visar 2 när även sökningen används');
   get('#filter').onchange({ target: { value: 'active' } }); get('#q').oninput({ target: { value: '' } }); await sleep(250);
   ok(get('#filterCnt').hidden === true, 'märket försvinner när filtren är tillbaka på standard');
+
+  // historik: timpriser visas även när komponentens period inte omfattar valt datum
+  withHistory = true; run(`setDate('${DAY}')`); run('load(true)'); await sleep(400);
+  const Lh = get('#list').innerHTML;
+  const dynHtml = prod => { const c = cardOf(Lh, prod); const m = c.match(/id="(dyn-\d+)"/); return { card: c, chart: m ? get('#' + m[1]).innerHTML : '' }; };
+  const hA = dynHtml('GNHIST');
+  ok(count(hA.card, /id="dyn-/g) === 1 && hA.card.includes('<b>Timpris gammal</b>') && !hA.card.includes('<b>Timpris ny</b>') && count(hA.chart, /class="bar /g) === 24, 'två komponenter med samma prisanrop ger ett diagram, med den period som gäller valt datum');
+  const hB = dynHtml('GNLATE');
+  ok(hB.card.includes('<b>Timpris sent</b>') && count(hB.chart, /class="bar /g) === 24, 'komponent som börjar efter valt datum: diagrammet visas ändå (historik)');
+  ok(hB.card.includes('Timpriset börjar gälla 2026-11-25. Priserna för 2026-11-20 gäller alltså inte än.'), 'framtida start: notis "börjar gälla … inte än"');
+  NOW = Date.parse('2026-12-21T10:00:00+01:00'); run('render()'); await sleep(300);
+  const hB2 = cardOf(get('#list').innerHTML, 'GNLATE');
+  ok(hB2.includes('Timpriset började gälla 2026-11-25. Priserna för 2026-11-20 ligger före det.') && !hB2.includes('inte än'), 'start som redan har passerat: notis "började gälla … före det"');
+  NOW = Date.parse('2026-10-26T12:00:00+01:00');
+  const hC = dynHtml('GNDEF');
+  ok(count(hC.chart, /class="bar /g) === 24 && hC.chart.includes('kommer från API:ts standardperiod') && hC.chart.includes('GET ' + PROD + 'prices?product=GNDEF</code>'), 'date-anropet ger fel men standardperioden har dagen: diagram + förklaring + rätt källa i rådatat');
+  const hD = dynHtml('GNERR');
+  ok(!hD.chart.includes('class="bar ') && hD.chart.includes('Inga timpriser för 2026-11-20') && hD.chart.includes('Anropet med datum gav ett fel: Datum utanför tillåtet intervall'), 'båda vägarna utan data: tydligt meddelande med API:ts eget felmeddelande');
+  withHistory = false; run('load(true)'); await sleep(300);
 
   // installera som app: knappen visas bara när webbläsaren erbjuder installation
   ok(get('#install').hidden !== false && typeof listeners.beforeinstallprompt === 'function', 'installationsknappen är dold tills webbläsaren erbjuder installation');
