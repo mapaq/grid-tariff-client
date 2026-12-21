@@ -94,7 +94,7 @@ async function suite() {
   const els = {}, fetchLog = [];
   let uatFailure = 'cors';
   const listeners = {};
-  const el = () => ({ innerHTML: '', className: '', value: '', style: {}, isConnected: true, dataset: {}, setAttribute() {} });
+  const el = () => ({ innerHTML: '', className: '', value: '', style: {}, isConnected: true, dataset: {}, attrs: {}, setAttribute(k, v) { this.attrs[k] = v; } });
   const get = k => els[k] || (els[k] = el());
   let pricesShape = 'nested';
   const reply = (status, obj) => ({ ok: status < 400, status, text: async () => JSON.stringify(obj), json: async () => obj });
@@ -103,6 +103,7 @@ async function suite() {
     document: { body: { className: '' }, querySelector: s => get(s), querySelectorAll: () => [], getElementById: id => get('#' + id) },
     localStorage: { getItem: () => null, setItem() {} },
     location: { protocol: 'http:', search: '' },
+    scrollY: 0,
     addEventListener: (t, f) => { listeners[t] = f; },
     fetch: async url => {
       fetchLog.push(url);
@@ -155,7 +156,7 @@ async function suite() {
   ok(fetchLog.includes(wantUrl), `hämtar ${wantUrl}`);
   ok(fetchLog.every(u => u.startsWith('https://api.')), 'alla anrop går direkt till API:t (inga filer, ingen proxy)');
   run(`setDate('2026-10-26')`); await sleep(100);
-  ok(get('#info').innerHTML.includes('Live från API:t · hämtad kl '), 'inforaden visar att datan är live och när den hämtades');
+  ok(get('#infoSum').innerHTML.includes('Live från API:t · hämtad kl ') && get('#infoSum').innerHTML.includes('PROD') && get('#info').innerHTML.includes('Göteborg Energi Nät AB'), 'infon: en sammanfattningsrad (miljö, värd, hämtningstid) och detaljerna i den hopfällda delen');
   let g6 = cardOf(list, 'GN6KW');
   ok(!g6.includes('class="chart"') && g6.includes('0 kr/kW/mån'), 'sommar (okt): enbart "låg" 0 kr/kW, inget diagram');
 
@@ -205,14 +206,39 @@ async function suite() {
   pricesShape = 'nested'; run(`priceCache.clear(); setDate('${DAY}')`); await sleep(200);
   ok(!get('#dyn-0').innerHTML.includes('class="chart signed"') && !get('#dyn-0').innerHTML.includes('nollinjen'), 'utan negativa priser: oförändrat diagram utan nollinje-förklaring');
 
+  // datumet styrs bara från huvudet: kortets timpris visar vilket dygn det gäller, men har inga egna datumknappar
   const card1 = cardOf(get('#list').innerHTML, 'GN6KWST');
-  ok(card1.includes('data-step="-1"') && card1.includes('data-step="1"') && card1.includes(`data-from="${DAY}"`), 'timpriskortet har bläddringsknappar för föregående/nästa dag');
-  get('#list').onclick({ target: { closest: sel => sel === '[data-step]' ? { dataset: { step: '1', from: DAY } } : null } }); await sleep(200);
-  ok(run('state.date') === '2026-11-21', 'knappen "nästa dag" flyttar fram ett dygn');
+  ok(!card1.includes('data-step') && !card1.includes('Förra dagen') && !card1.includes('Nästa dag') && card1.includes('Timpris') && card1.includes('fre 20 nov. 2026'), 'timpriskortet har inga egna datumknappar men visar vilket dygn det gäller');
+  get('#next').onclick(); await sleep(200);
+  ok(run('state.date') === '2026-11-21' && cardOf(get('#list').innerHTML, 'GN6KWST').includes('lör 21 nov. 2026'), 'datumknappen i huvudet byter dag för hela sidan, och kortet följer med');
   ctx.document.onkeydown({ key: 'ArrowLeft', target: { tagName: 'BODY' } }); await sleep(100);
   ok(run('state.date') === DAY, 'piltangent vänster går bakåt ett dygn');
   ctx.document.onkeydown({ key: 'ArrowRight', target: { tagName: 'INPUT' } });
   ok(run('state.date') === DAY, 'piltangenter ignoreras i inmatningsfält');
+
+  // filterpanelen (mobil) och märket på Filter-knappen
+  ok(get('#filters').className === 'panel' && get('#filterCnt').hidden === true, 'filterpanelen är hopfälld och märket dolt som standard');
+  get('#filterBtn').onclick();
+  ok(get('#filters').className === 'panel open' && get('#filterBtn').attrs['aria-expanded'] === 'true', 'Filter-knappen fäller ut panelen (aria-expanded=true)');
+  get('#filterBtn').onclick();
+  ok(get('#filters').className === 'panel' && get('#filterBtn').attrs['aria-expanded'] === 'false', 'och fäller ihop den igen (aria-expanded=false)');
+  get('#filterBtn').onclick(); ctx.document.onkeydown({ key: 'Escape', target: { tagName: 'BODY' } });
+  ok(get('#filters').className === 'panel', 'Escape stänger panelen');
+  get('#filterBtn').onclick(); run('scrollY = 20'); listeners.scroll();
+  ok(get('#filters').className === 'panel open', 'litet scroll (under 40 px) stänger inte panelen');
+  run('scrollY = 120'); listeners.scroll();
+  ok(get('#filters').className === 'panel', 'scroll över 40 px stänger panelen');
+  run('scrollY = 0');
+  get('#filterBtn').onclick(); get('#list').onclick({ target: { closest: () => null } });
+  ok(get('#filters').className === 'panel', 'klick på listan stänger panelen');
+  get('#filterBtn').onclick(); let blurred = 0; get('#q').onkeydown({ key: 'Enter', target: { blur: () => blurred++ } });
+  ok(get('#filters').className === 'panel' && blurred === 1, 'Enter i sökfältet stänger panelen och döljer tangentbordet');
+  get('#filter').onchange({ target: { value: 'all' } });
+  ok(get('#filterCnt').hidden === false && get('#filterCnt').textContent === '1', 'märket visar 1 när "Visa" avviker från standard');
+  get('#q').oninput({ target: { value: 'timpris' } }); await sleep(250);
+  ok(get('#filterCnt').textContent === '2', 'märket visar 2 när även sökningen används');
+  get('#filter').onchange({ target: { value: 'active' } }); get('#q').oninput({ target: { value: '' } }); await sleep(250);
+  ok(get('#filterCnt').hidden === true, 'märket försvinner när filtren är tillbaka på standard');
 
   // installera som app: knappen visas bara när webbläsaren erbjuder installation
   ok(get('#install').hidden !== false && typeof listeners.beforeinstallprompt === 'function', 'installationsknappen är dold tills webbläsaren erbjuder installation');
