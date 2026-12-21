@@ -36,7 +36,7 @@ Any static file server works, for example (needs Python 3, no packages):
 python3 -m http.server 8000   # Windows: py -m http.server 8000  →  http://localhost:8000
 ```
 
-Add `?env=uat` to the URL to start in the UAT environment.
+Add `?env=uat` to the URL to start in the UAT environment. Add `?date=2026-12-24` to open a specific date (works on the live site too).
 
 ## Install as an app (phone)
 

@@ -361,8 +361,27 @@ async function suite() {
   ok(le.includes('Kunde inte hämta tariffer (UAT)') && le.includes('Service Unavailable'), 'HTTP-fel från API:t visas');
 }
 
+// ?date= i adressen väljer startdatum; ogiltiga värden ger dagens datum
+function urlDate() {
+  const start = search => {
+    const node = () => ({ style: {}, dataset: {}, setAttribute() {} });
+    const ctx = vm.createContext({ console, URL, URLSearchParams, Intl, Date, setTimeout, clearTimeout,
+      document: { body: {}, querySelector: node, querySelectorAll: () => [], getElementById: node },
+      localStorage: { getItem: () => null, setItem() {} }, location: { protocol: 'http:', search },
+      fetch: () => new Promise(() => {}) });
+    vm.runInContext(script, ctx);
+    return vm.runInContext('[state.date, today()]', ctx);
+  };
+  ok(start('?date=2026-12-24')[0] === '2026-12-24', '?date= öppnar sidan på angiven dag');
+  for (const bad of ['2026-02-30', '2026-13-01', 'igår', '']) {
+    const [date, now] = start('?date=' + encodeURIComponent(bad));
+    ok(date === now, `ogiltigt datum "${bad}" ger dagens datum`);
+  }
+}
+
 (async () => {
   await suite();
+  urlDate();
   console.log(fails ? `\n${fails} FAIL` : '\nAlla tester gick igenom');
   process.exit(fails ? 1 : 0);
 })();

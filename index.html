@@ -347,6 +347,9 @@ const state = { env: 'prod', vat: 'inc', date: today(), filter: 'active', q: '' 
   const e = qp.get('env') || store.get('env');
   if (e === 'uat' || e === 'prod') state.env = e;
   if (store.get('vat') === 'ex') state.vat = 'ex';
+  // ?date=ÅÅÅÅ-MM-DD öppnar sidan på en viss dag; ogiltiga datum ignoreras
+  const d = qp.get('date');
+  if (/^\d{4}-\d{2}-\d{2}$/.test(d) && !isNaN(Date.parse(d)) && new Date(d).toISOString().slice(0, 10) === d) state.date = d;
 }
 const cache = {};            // env -> { tariffs, patterns, info }
 const priceCache = new Map(); // env|path -> Promise
