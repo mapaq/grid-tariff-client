@@ -22,6 +22,9 @@ The page is a static site (`index.html`, plus a manifest, icons and a small serv
 (`https://api.goteborgenergi.cloud/gridtariff/v0/…` for Prod and `https://api.uat.goteborgenergi.cloud/gridtariff/v0/…` for UAT),
 so the data is always fresh. There is no backend, no proxy and no pipeline that generates files.
 
+Hourly prices are fetched when the tariffs load, for every price list: the previous month, the current month and everything
+ahead (so all preview prices are included). Older dates are fetched one calendar month at a time, when a card needs them.
+
 This relies on the API allowing cross-origin requests from browsers (CORS). If a request is blocked, or the network is down,
 the page says so instead of showing data.
 

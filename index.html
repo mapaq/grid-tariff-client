@@ -265,6 +265,12 @@ function dateLabel(date){
 }
 const toMin = s => { const [h, m] = String(s).split(':'); return (+h) * 60 + (+m || 0); };
 
+// Lokal midnatt i svensk tid med offset, t.ex. 2026-11-01T00:00:00+01:00 (formatet som /prices vill ha).
+// Klockan 22 UTC dagen före är det 00 lokal tid under sommartid och 23 under vintertid.
+const midnightIso = date => `${date}T00:00:00+0${localDH(new Date(Date.parse(date + 'T00:00:00Z') - 2 * 3600000)).hour === 0 ? 2 : 1}:00`;
+const monthStart = date => date.slice(0, 7) + '-01';
+function addMonths(date, n){ const d = new Date(monthStart(date) + 'T00:00:00Z'); d.setUTCMonth(d.getUTCMonth() + n); return d.toISOString().slice(0, 10); }
+
 /* ---------- kalendermönster & tidsindelning ---------- */
 function patMatch(ref, date, pats){
   const p = pats[ref];
@@ -351,7 +357,7 @@ async function load(force = false){
     delete cache[env];
     for (const k of [...priceCache.keys()]) if (k.startsWith(env + '|')) priceCache.delete(k);
   }
-  if (cache[env]) return render();
+  if (cache[env]) { prefetchPrices(); return render(); }
   $('#list').innerHTML = `<div class="state">Hämtar tariffer från ${esc(HOSTS[env])}…</div>`;
   $('#info').innerHTML = ''; $('#infoSum').innerHTML = '';
   try {
@@ -365,16 +371,34 @@ async function load(force = false){
     $('#retry').onclick = () => load(true);
     return;
   }
-  if (state.env === env) render();
+  if (state.env === env) { prefetchPrices(); render(); }
+}
+// Hämtar standardperioden för alla prislistor direkt, även för hopfällda och bortfiltrerade kort.
+// Fel visas först i kortet, som då försöker igen.
+function prefetchPrices(){
+  const env = state.env, lists = new Map();
+  for (const t of cache[env].tariffs) for (const c of t.powerPrice?.components || []) if (c.type === 'dynamic') lists.set(pricePath(c), c);
+  const params = windowParams(defaultWindow());
+  const onWait = async secs => { await new Promise(r => setTimeout(r, secs * 1000)); return state.env === env; };
+  for (const c of lists.values()) fetchPricesRetry(c, params, onWait).catch(() => {});
 }
 
 /* ---------- priser (timpris via /prices) ---------- */
-function pricePath(c, date){
+function pricePath(c, params){
   const u = new URL(c.url || '/prices', 'http://x');
   if (!c.url) u.searchParams.set('componentId', c.id);
-  if (date) u.searchParams.set('date', date);
+  for (const [k, v] of Object.entries(params || {})) u.searchParams.set(k, v);
   return u.pathname.replace(/^\/+/, '').replace(/^gridtariff\/v0\//, '') + '?' + u.searchParams.toString();
 }
+// Vilken period som hämtas för ett valt datum. Som standard: föregående månad, innevarande månad och allt framåt, så att alla
+// preview-priser kommer med (slutet sätts PREVIEW_MONTHS fram). Datum utanför den perioden hämtas en kalendermånad i taget.
+const PREVIEW_MONTHS = 12;
+const defaultWindow = () => ({ from: addMonths(today(), -1), to: addMonths(today(), PREVIEW_MONTHS) });
+function windowFor(date){
+  const w = defaultWindow();
+  return date >= w.from && date < w.to ? w : { from: monthStart(date), to: addMonths(date, 1) };
+}
+const windowParams = w => ({ fromIncluding: midnightIso(w.from), toExcluding: midnightIso(w.to) });
 // Prisanrop går via en kö med högst PRICE_CONCURRENCY samtidiga anrop, så att API:ts gräns för antal anrop (HTTP 429) inte nås.
 let PRICE_CONCURRENCY = 2, priceActive = 0;
 const priceWaiting = [];
@@ -384,9 +408,9 @@ function queued(fn){
     priceActive < PRICE_CONCURRENCY ? start() : priceWaiting.push(start);
   });
 }
-function fetchPrices(c, date){
-  // date utelämnat => API:ts standardperiod. Används för att hitta vilka dagar som har priser.
-  const url = apiUrl(state.env, pricePath(c, date));
+function fetchPrices(c, params){
+  // params utelämnat => API:ts standardperiod
+  const url = apiUrl(state.env, pricePath(c, params));
   const key = `${state.env}|${url}`;
   if (!priceCache.has(key)) {
     const p = queued(() => getJson(url));
@@ -544,7 +568,7 @@ const cardKey = t => `${state.env}|${t.id}`;
 // Timpriser som redan finns i cachen visas direkt. Övriga hämtas först efter en kort paus (så att snabb bläddring bland datum
 // inte skickar ett anrop per dag) och när kortet är nära skärmen, vilket håller nere antalet anrop mot API:t.
 let HYDRATE_DELAY_MS = 350, hydrateTimer = null;
-const jobKey = j => `${state.env}|${apiUrl(state.env, pricePath(j.comp, j.ref))}`;
+const jobKey = j => `${state.env}|${apiUrl(state.env, pricePath(j.comp, windowParams(windowFor(j.ref))))}`;
 const lazyObserver = typeof IntersectionObserver === 'function'
   ? new IntersectionObserver(entries => entries.forEach(en => {
       if (!en.isIntersecting) return;
@@ -641,9 +665,9 @@ function card(t, pats){
 
 // Vid HTTP 429 (för många anrop) väntar vi enligt Retry-After och försöker igen några gånger. onWait uppdaterar texten på sidan.
 let RETRY_WAIT_S = [3, 8];
-async function fetchPricesRetry(comp, date, onWait){
+async function fetchPricesRetry(comp, params, onWait){
   for (let attempt = 0; ; attempt++) {
-    try { return await fetchPrices(comp, date); }
+    try { return await fetchPrices(comp, params); }
     catch (e) {
       if (e.status !== 429 || attempt >= RETRY_WAIT_S.length) throw e;
       const secs = Math.min(Math.max(Number.isFinite(+e.retryAfter) && e.retryAfter !== null && e.retryAfter !== '' ? +e.retryAfter : RETRY_WAIT_S[attempt], 0), 30);
@@ -651,25 +675,36 @@ async function fetchPricesRetry(comp, date, onWait){
     }
   }
 }
-// Hämtar timpriserna för job.ref. Först anropet med date; ger det inget för dagen (tomt svar eller fel) provas API:ts
-// standardperiod, som kan innehålla dagen även om date-parametern inte ger historik.
+// Hämtar timpriserna för job.ref ur perioden som täcker dagen (windowFor). Två reservvägar:
+// - svarar API:t med priser men inga i den begärda perioden har det inte följt fromIncluding/toExcluding: prova date
+// - ger periodanropet ett klientfel: prova API:ts standardperiod (utan datumparametrar)
 async function loadDay(job, onWait){
   const { comp, ref } = job;
-  const read = (json, url) => {
+  const win = windowFor(ref);
+  const read = async params => {
+    const url = apiUrl(state.env, pricePath(comp, params));
+    const json = await fetchPricesRetry(comp, params, onWait);
     const pts = extractPoints(json), hourObjs = bucketHours(pts, ref);
     return { json, url, pts, hourObjs, any: hourObjs.some(h => pickVat(h) != null) };
   };
-  const dateUrl = apiUrl(state.env, pricePath(comp, ref)), defUrl = apiUrl(state.env, pricePath(comp, null));
-  let first = null, firstErr = null, def = null;
-  try { first = read(await fetchPricesRetry(comp, ref, onWait), dateUrl); } catch (e) { firstErr = e; }
+  let first = null, firstErr = null, second = null;
+  try { first = await read(windowParams(win)); } catch (e) { firstErr = e; }
   if (first?.any) return first;
-  // standardperioden provas bara när svaret var tomt eller klientfel (t.ex. 400/404), aldrig vid 429, 5xx eller nätverksfel
-  if (firstErr && !(firstErr.status >= 400 && firstErr.status < 500 && firstErr.status !== 429)) throw firstErr;
-  try { def = read(await fetchPricesRetry(comp, null, onWait), defUrl); } catch (e) { if (firstErr) throw firstErr; }
-  if (def?.any) return { ...def, viaDefault: true };
-  if (!first && !def) throw firstErr;
-  const shown = first || def;
-  return { ...shown, any: false, range: priceRange(def?.pts || []) || priceRange(first?.pts || []), firstErr };
+  const clientError = e => e.status >= 400 && e.status < 500 && e.status !== 429;
+  if (firstErr && !clientError(firstErr)) throw firstErr;   // aldrig fler anrop vid 429, 5xx eller nätverksfel
+  const r = first && priceRange(first.pts);
+  const ignored = r && (r.last < win.from || r.first >= win.to);
+  if (firstErr || ignored) {
+    try { second = await read(firstErr ? null : { date: ref }); } catch (e) { if (firstErr) throw firstErr; }
+  }
+  if (second?.any) return { ...second, viaFallback: true };
+  const shown = first || second;
+  // hoppknapparna: saknar svaret priser helt, titta i standardperioden (redan hämtad)
+  let range = priceRange(second?.pts || []) || r;
+  if (!range && win.from !== defaultWindow().from) {
+    try { range = priceRange(extractPoints(await fetchPricesRetry(comp, windowParams(defaultWindow()), onWait))); } catch {}
+  }
+  return { ...shown, any: false, range, firstErr };
 }
 async function hydrate(job, token){
   const el = document.getElementById(job.id);
@@ -689,14 +724,14 @@ async function hydrate(job, token){
       const rg = r.range;
       const jump = (d, label) => `<button type="button" class="btn" data-goto="${esc(d)}">${label} ${esc(d)}</button>`;
       const where = rg ? `Servern har priser för ${esc(rg.first)}${rg.last !== rg.first ? ' – ' + esc(rg.last) : ''}. ` + [job.ref > rg.first ? jump(rg.first, 'Gå till första dagen') : '', job.ref < rg.last ? jump(rg.last, 'Gå till sista dagen') : ''].filter(Boolean).join(' ') : '';
-      const err = r.firstErr ? ` Anropet med datum gav ett fel: ${esc(r.firstErr.message)}.` : '';
+      const err = r.firstErr ? ` Anropet för perioden gav ett fel: ${esc(r.firstErr.message)}.` : '';
       return fail(`Inga timpriser för ${esc(job.ref)}.${r.pts.length ? '' : ' Svaret innehöll inga prispunkter som kunde tolkas.'}${err} ${where}`, r.json, r.url);
     }
     const hours = r.hourObjs.map(h => { const v = pickVat(h); return v == null ? null : v; });
     const kinds = r.hourObjs.map(h => h.kind);
     const unit = (job.comp.unit ? 'kr/' + job.comp.unit : 'kr');
     const nowH = job.ref === today() ? localDH(new Date()).hour : -1;
-    const via = r.viaDefault ? `<p class="hint">Priserna för ${esc(job.ref)} kommer från API:ts standardperiod (anropet med datum gav inga priser för dagen).</p>` : '';
+    const via = r.viaFallback ? `<p class="hint">Priserna för ${esc(job.ref)} kommer från ett reservanrop (anropet för perioden gav inga priser för dagen).</p>` : '';
     el.className = '';
     el.innerHTML = `<div class="chart-title">${statsHtml(hours, unit)}</div>${via}${legendHtml(r.hourObjs)}${chartHtml(hours, unit, nowH, kinds)}${rawDetails(r.json, r.url)}`;
   } catch (e) {
