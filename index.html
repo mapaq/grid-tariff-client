@@ -66,6 +66,11 @@ input,select,.btn{font:inherit;color:var(--text);background:var(--surface);borde
 .btn{cursor:pointer}
 .btn:hover,.seg button:hover:not([aria-pressed=true]){background:var(--gray-soft)}
 input[type=search]{width:190px}
+/* pilarna i datumväljaren: stora träffytor i accentfärg så att de är lätta att hitta */
+.btn.step{display:inline-flex;flex:none;align-items:center;justify-content:center;width:44px;min-height:40px;padding:0;color:var(--accent);background:color-mix(in srgb,var(--accent) 12%,var(--surface));border-color:color-mix(in srgb,var(--accent) 45%,var(--surface));border-radius:10px;touch-action:manipulation;-webkit-tap-highlight-color:transparent}
+.btn.step svg{width:22px;height:22px;fill:none;stroke:currentColor;stroke-width:2.75;stroke-linecap:round;stroke-linejoin:round}
+@media (hover:hover){.btn.step:hover{background:color-mix(in srgb,var(--accent) 22%,var(--surface))}}
+.btn.step:active{background:var(--accent);border-color:var(--accent);color:var(--surface);transform:scale(.96)}
 .infoline{font-size:12px;color:var(--muted);display:flex;flex-wrap:wrap;gap:4px 14px}
 .envtag{font-weight:650;color:var(--env)}
 
@@ -135,16 +140,21 @@ pre{max-height:220px;overflow:auto;background:var(--gray-soft);padding:8px;borde
 .state.err b{color:#c0392b}
 footer{max-width:1160px;margin:8px auto 40px;padding:0 16px;font-size:12px;color:var(--muted)}
 footer a{color:var(--accent)}
-/* mobil: smalt fast huvud (rubrik + miljö, datum + Filter); resten i en panel som fälls ut */
+/* mobil: smalt fast huvud (rubrik + miljö, datum med pilar, Idag + Filter); resten i en panel som fälls ut */
 @media (max-width:720px){
   .hwrap{display:block;padding:0}
   .hrow{display:flex;align-items:center;gap:8px;padding:6px 0}
   .hrow.top1{padding-bottom:0}
   h1{font-size:16px;flex:1;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
   h1 small{display:none}
-  .dates{flex:1;min-width:0;flex-wrap:nowrap}
+  /* egen rad för ‹ datum ›, med Idag och Filter på raden under */
+  .dates{display:contents}
   .dates>label{display:none}
-  .dates input[type=date]{flex:1;min-width:0}
+  .hrow.daterow{flex-wrap:wrap}
+  .dates input[type=date]{flex:1 0 calc(100% - 128px);min-width:0;min-height:48px;text-align:center}
+  .btn.step{width:56px;min-height:48px}
+  .btn.step svg{width:28px;height:28px}
+  #todayBtn,#filterBtn{flex:1;justify-content:center}
   .btn,.seg button{min-height:40px}
   input,select{min-height:40px;font-size:16px}   /* 16 px hindrar iOS från att zooma in vid fokus */
   #filterBtn{display:inline-flex;align-items:center}
@@ -171,12 +181,12 @@ footer a{color:var(--accent)}
           <button type="button" data-env="prod" aria-pressed="true">Prod</button>
         </div>
       </div>
-      <div class="hrow">
+      <div class="hrow daterow">
         <div class="ctl dates">
           <label for="date">Datum</label>
-          <button class="btn" id="prev" title="Föregående dag" aria-label="Föregående dag">‹</button>
+          <button class="btn step" id="prev" title="Föregående dag" aria-label="Föregående dag"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15 5l-7 7 7 7"/></svg></button>
           <input type="date" id="date">
-          <button class="btn" id="next" title="Nästa dag" aria-label="Nästa dag">›</button>
+          <button class="btn step" id="next" title="Nästa dag" aria-label="Nästa dag"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 5l7 7-7 7"/></svg></button>
           <button class="btn" id="todayBtn">Idag</button>
         </div>
         <button type="button" class="btn" id="filterBtn" aria-expanded="false" aria-controls="filters">Filter<span class="cnt" id="filterCnt" hidden></span></button>
