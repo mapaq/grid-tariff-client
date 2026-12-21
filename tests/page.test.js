@@ -137,12 +137,15 @@ async function suite() {
           calls429++;
           if (mode429 === 'always' || (mode429 === 'twice' && calls429 <= 2)) return reply(429, { detail: 'Too Many Requests' });
         }
-        if (prod === 'GNDEF' || prod === 'GNERR') {   // API:t vill inte svara på date-anrop, men standardperioden finns
-          if (q.get('date')) return reply(400, { detail: 'Datum utanför tillåtet intervall' });
+        const from = q.get('fromIncluding'), to = q.get('toExcluding');
+        if (prod === 'GNDEF' || prod === 'GNERR') {   // API:t vill inte svara på periodanrop, men standardperioden finns
+          if (from || q.get('date')) return reply(400, { detail: 'Datum utanför tillåtet intervall' });
           return reply(200, prod === 'GNDEF' ? pricesFor(DAY, pricesShape) : { prices: [] });
         }
-        // med date: bara det dygnet; utan date: standardperioden (här: dygnet DAY)
-        return reply(200, !q.get('date') || q.get('date') === DAY ? pricesFor(DAY, pricesShape) : { prices: [] });
+        if (prod === 'GNIGN') return reply(200, pricesFor(q.get('date') || DAY, pricesShape));   // struntar i perioden
+        // priser finns bara för dygnet DAY
+        const hit = from ? from.slice(0, 10) <= DAY && DAY < to.slice(0, 10) : !q.get('date') || q.get('date') === DAY;
+        return reply(200, hit ? pricesFor(DAY, pricesShape) : { prices: [] });
       }
       return reply(404, { error: 'nope' });
     },
@@ -150,7 +153,19 @@ async function suite() {
   const run = code => vm.runInContext(code, ctx);
   // snabba tester: ingen paus före prishämtning och korta omförsök. Paus, kö och omförsök testas separat nedan.
   vm.runInContext(script.replace('let HYDRATE_DELAY_MS = 350', 'let HYDRATE_DELAY_MS = 0').replace('let RETRY_WAIT_S = [3, 8]', 'let RETRY_WAIT_S = [0.02, 0.02]'), ctx); await sleep(200);
+  // standard: föregående och innevarande månad samt allt framåt (preview), för alla prislistor direkt vid start
+  const range = (f, fo, t, to) => 'fromIncluding=' + encodeURIComponent(`${f}T00:00:00${fo}`) + '&toExcluding=' + encodeURIComponent(`${t}T00:00:00${to}`);
+  const DEF = range('2026-09-01', '+02:00', '2027-10-01', '+02:00');
+  ok(fetchLog.filter(u => u.includes('/prices?')).join() === PROD + 'prices?product=GN6KWST&' + DEF, 'vid start hämtas prislistan en gång: föregående månad och framåt, även för hopfällt kort');
   run(`setDate('2026-10-26')`); await sleep(200);
+  run(`setDate('2026-09-01')`); await sleep(100);
+  ok(fetchLog.filter(u => u.includes('/prices?')).length === 1, 'datum inom standardperioden ger inga nya anrop');
+  run(`setDate('2026-03-15')`); await sleep(200);
+  ok(fetchLog.includes(PROD + 'prices?product=GN6KWST&' + range('2026-03-01', '+01:00', '2026-04-01', '+02:00')), 'äldre datum: bara den månaden hämtas (rätt offset över sommartidsskiftet)');
+  const n = fetchLog.length;
+  run(`setDate('2026-03-02')`); await sleep(100);
+  ok(fetchLog.length === n, 'annan dag i samma månad använder cachen');
+  run(`setDate('2026-10-26')`); await sleep(100);
 
   let list = get('#list').innerHTML;
   ok(!list.includes('1 776'), 'utgången 2025-tariff döljs i standardfiltret');
@@ -175,16 +190,15 @@ async function suite() {
   const st = cardOf(list, 'GN6KWST');
   ok(st.includes('Kommande') && st.includes('avgifterna visas för 2026-12-01') && st.includes('Tariffen börjar gälla 2026-12-01'), 'timpris-tariff markeras Kommande, avgifter klampas till 2026-12-01 och timpriser visas för valt datum');
   let d0 = get('#dyn-0').innerHTML;
-  ok(d0.includes('Inga timpriser för 2026-10-26') && d0.includes('Servern har priser för 2026-11-20') && d0.includes('data-goto="2026-11-20"'), 'datum utan priser: tydligt meddelande + hopp till dagen som har priser (standardperioden hämtas utan date)');
-  ok(fetchLog.includes(PROD + 'prices?product=GN6KWST'), 'standardperioden hämtas utan date-parameter');
+  ok(d0.includes('Inga timpriser för 2026-10-26') && d0.includes('Servern har priser för 2026-11-20') && d0.includes('data-goto="2026-11-20"'), 'datum utan priser: tydligt meddelande + hopp till dagen som har priser');
   get('#list').onclick({ target: { closest: sel => sel === '[data-goto]' ? { dataset: { goto: '2026-11-20' } } : null } }); await sleep(200);
   ok(run('state.date') === DAY, 'hoppknappen går till första dagen med priser');
   d0 = get('#dyn-0').innerHTML;
   ok(count(d0, /class="bar /g) === 24 && d0.includes('Högst'), 'timpris-diagram visas för dag före tariffens start (24 staplar + statistik)');
   ok(cardOf(get('#list').innerHTML, 'GN6KWST').includes('Tariffen börjar gälla 2026-12-01') && cardOf(get('#list').innerHTML, 'GN6KWST').includes('gäller alltså inte än'), 'kortet säger tydligt att tariffen inte börjat gälla');
   const rawP = get('#dyn-0').innerHTML;
-  ok(rawP.includes('Rådata · timpriser (från /prices)') && rawP.includes('GET ' + PROD + 'prices?product=GN6KWST&amp;date=' + DAY) && rawP.includes(how), 'timpris-rådatat anger källa (/prices-anrop med datum, hämtningstid)');
-  const wantUrl = `${PROD}prices?product=GN6KWST&date=${DAY}`;
+  ok(rawP.includes('Rådata · timpriser (från /prices)') && rawP.includes('GET ' + PROD + 'prices?product=GN6KWST&amp;' + DEF.replace('&', '&amp;')) && rawP.includes(how), 'timpris-rådatat anger källa (/prices-anrop med period, hämtningstid)');
+  const wantUrl = `${PROD}prices?product=GN6KWST&${DEF}`;
   ok(fetchLog.includes(wantUrl), `hämtar ${wantUrl}`);
   ok(fetchLog.every(u => u.startsWith('https://api.')), 'alla anrop går direkt till API:t (inga filer, ingen proxy)');
   run(`setDate('2026-10-26')`); await sleep(100);
@@ -286,9 +300,14 @@ async function suite() {
   ok(hB2.includes('Timpriset började gälla 2026-11-25. Priserna för 2026-11-20 ligger före det.') && !hB2.includes('inte än'), 'start som redan har passerat: notis "började gälla … före det"');
   NOW = Date.parse('2026-10-26T12:00:00+01:00');
   const hC = dynHtml('GNDEF');
-  ok(count(hC.chart, /class="bar /g) === 24 && hC.chart.includes('kommer från API:ts standardperiod') && hC.chart.includes('GET ' + PROD + 'prices?product=GNDEF</code>'), 'date-anropet ger fel men standardperioden har dagen: diagram + förklaring + rätt källa i rådatat');
+  ok(count(hC.chart, /class="bar /g) === 24 && hC.chart.includes('kommer från ett reservanrop') && hC.chart.includes('GET ' + PROD + 'prices?product=GNDEF</code>'), 'date-anropet ger fel men standardperioden har dagen: diagram + förklaring + rätt källa i rådatat');
   const hD = dynHtml('GNERR');
-  ok(!hD.chart.includes('class="bar ') && hD.chart.includes('Inga timpriser för 2026-11-20') && hD.chart.includes('Anropet med datum gav ett fel: Datum utanför tillåtet intervall'), 'båda vägarna utan data: tydligt meddelande med API:ts eget felmeddelande');
+  ok(!hD.chart.includes('class="bar ') && hD.chart.includes('Inga timpriser för 2026-11-20') && hD.chart.includes('Anropet för perioden gav ett fel: Datum utanför tillåtet intervall'), 'båda vägarna utan data: tydligt meddelande med API:ts eget felmeddelande');
+
+  run(`cache.prod.tariffs.push({ id: 'ign', name: 'Ign', product: 'GNIGN', validPeriod: {}, powerPrice: { components: [{ name: 'T', type: 'dynamic', url: '/prices?product=GNIGN' }] } }); setDate('2026-03-15')`); await sleep(300);
+  const ig = cardOf(get('#list').innerHTML, 'GNIGN').match(/id="(dyn-\d+)"/)[1];
+  ok(count(get('#' + ig).innerHTML, /class="bar /g) === 24 && fetchLog.includes(PROD + 'prices?product=GNIGN&date=2026-03-15'), 'API som struntar i perioden: date-anrop som reserv');
+  run(`cache.prod.tariffs.pop(); setDate('${DAY}')`); await sleep(100);
 
   // antal anrop: kö, 429, paus och lat hämtning (skyddar mot API:ts gräns för antal anrop)
   const allDynIds = [...Lh.matchAll(/id="(dyn-\d+)"/g)].map(m => m[1]);
@@ -300,26 +319,26 @@ async function suite() {
 
   mode429 = 'twice'; calls429 = 0; fetchLog.length = 0; await reloadAll(600);
   ok(count(dynOf('GN429'), /class="bar /g) === 24 && calls429 === 3, `HTTP 429 två gånger: sidan väntar och försöker igen tills det går (${calls429} anrop)`);
-  ok(!fetchLog.some(u => u.includes('prices?product=GN429') && !u.includes('date=')), 'vid 429 provas inte standardperioden (det skulle ge fler anrop)');
+  ok(!fetchLog.some(u => u.includes('prices?product=GN429') && !u.includes('fromIncluding=')), 'vid 429 provas inte standardperioden (det skulle ge fler anrop)');
   mode429 = 'always'; calls429 = 0; fetchLog.length = 0; await reloadAll(800);
   const e429 = dynOf('GN429');
   ok(e429.includes('begränsar antalet anrop just nu (HTTP 429)') && e429.includes('data-retry="') && calls429 === 3, `HTTP 429 hela tiden: tydligt meddelande med "Försök igen" efter 3 anrop (${calls429})`);
-  ok(!fetchLog.some(u => u.includes('prices?product=GN429') && !u.includes('date=')), 'inte heller då provas standardperioden');
+  ok(!fetchLog.some(u => u.includes('prices?product=GN429') && !u.includes('fromIncluding=')), 'inte heller då provas standardperioden');
   mode429 = 'off'; calls429 = 0;
   get('#list').onclick({ target: { closest: sel => sel === '[data-retry]' ? { dataset: { retry: idOf('GN429') } } : null } }); await sleep(300);
   ok(count(dynOf('GN429'), /class="bar /g) === 24, '"Försök igen" hämtar om och visar diagrammet');
 
   // paus efter datumbyte + hämtning först när kortet närmar sig skärmen
+  // datum före standardperioden, så att en ny månad behöver hämtas
   run('HYDRATE_DELAY_MS = 150'); ioAuto = false; ioObserved.length = 0;
   const before = fetchLog.length;
-  run(`setDate('2026-11-21')`); run(`setDate('2026-11-22')`); run(`setDate('2026-11-23')`); await sleep(60);
+  run(`setDate('2026-06-21')`); run(`setDate('2026-05-22')`); run(`setDate('2026-04-23')`); await sleep(60);
   ok(fetchLog.length === before, 'snabb bläddring bland datum skickar inga anrop under pausen');
   await sleep(300);
   ok(ioObserved.length >= 11 && fetchLog.length === before, 'efter pausen väntar korten på att komma nära skärmen (inga anrop än)');
   ioInstance.cb([{ isIntersecting: true, target: { id: ioObserved[0] } }]); await sleep(200);
   const newPrice = fetchLog.slice(before).filter(u => u.includes('/prices?'));
-  ok(newPrice.some(u => u.includes('date=2026-11-23')) && !newPrice.some(u => u.includes('date=2026-11-21') || u.includes('date=2026-11-22')), 'bara det synliga kortet hämtar, och bara för det slutliga datumet');
-  ok(newPrice.filter(u => u.includes('date=')).length === 1, 'exakt ett datum-anrop för det synliga kortet');
+  ok(newPrice.filter(u => u.includes('fromIncluding=2026-04-01')).length === 1 && !newPrice.some(u => /fromIncluding=2026-0[56]/.test(u)), 'bara det synliga kortet hämtar, och bara den slutliga månaden');
   run('HYDRATE_DELAY_MS = 0'); ioAuto = true;
   withHistory = false; run(`setDate('${DAY}')`); run('load(true)'); await sleep(300);
 
