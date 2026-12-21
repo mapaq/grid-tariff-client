@@ -158,6 +158,11 @@ async function suite() {
   ok(cardOf(list, 'GNM63').includes('>Förbrukning</span>') && cardOf(list, 'GN6KW').includes('>Förbrukning</span>') && cardOf(list, 'GNSPAT').includes('>Inmatning</span>'), 'varje kort har en etikett för förbrukning/inmatning');
   ok(list.indexOf('>GNSPAT<') > list.indexOf('>GN6KWST<') && list.indexOf('>GNSPAT<') > list.indexOf('>GNM63<'), 'inmatning sorteras sist, även om den inte är sist på namn/status');
   const gnm = cardOf(list, 'GNM63');
+  ok(count(list, /<details class="tariff"/g) === count(list, /<article/g) && !/<details class="tariff"[^>]* open/.test(list), 'alla tariffkort är hopfällda från start');
+  ok(/<summary><h3>[^<]*<\/h3>\s*<div class="badges">.*<\/div><\/summary>/.test(gnm), 'det hopfällda kortet visar rubrik och etiketter');
+  run(`openCards.add(cardKey(cache.prod.tariffs[1])); render()`);
+  ok(/<details class="tariff"[^>]* open/.test(cardOf(get('#list').innerHTML, 'GNM63')), 'ett utfällt kort förblir öppet när listan ritas om');
+  run(`openCards.clear(); render()`); await sleep(100);
   ok(nbsp(gnm).includes('2 460 kr/år') && gnm.includes('205 kr/mån'), 'fast avgift inkl moms: 2 460 kr/år (205 kr/mån)');
   ok(gnm.includes('23 öre/kWh') && gnm.includes('68 öre/kWh'), 'energi 23 öre + summa 68 öre/kWh');
   ok(gnm.includes('49 kr/kW/mån') && !gnm.includes('class="chart"'), 'platt effektavgift 49 kr/kW/mån utan diagram');
