@@ -44,6 +44,7 @@ header.top{position:sticky;top:0;z-index:5;background:var(--surface);border-bott
 .hrow{display:contents}
 .panel{display:contents}
 #filterBtn{display:none}
+.ico{display:none}
 .cnt{display:inline-block;min-width:18px;margin-left:6px;padding:0 5px;border-radius:99px;background:var(--accent);color:#fff;font-size:11px;font-weight:700;line-height:18px;text-align:center}
 details.about{margin:0;padding:8px 0 0;font-size:12px}
 details.about>summary{display:flex;flex-wrap:wrap;gap:2px 12px;align-items:center;list-style:none;cursor:pointer;color:var(--muted)}
@@ -140,24 +141,27 @@ pre{max-height:220px;overflow:auto;background:var(--gray-soft);padding:8px;borde
 .state.err b{color:#c0392b}
 footer{max-width:1160px;margin:8px auto 40px;padding:0 16px;font-size:12px;color:var(--muted)}
 footer a{color:var(--accent)}
-/* mobil: smalt fast huvud (rubrik + miljö, datum med pilar, Idag + Filter); resten i en panel som fälls ut */
+/* mobil: smalt fast huvud (rubrik + miljö, datum med pilar, Idag och Filter som ikoner); resten i en panel som fälls ut */
 @media (max-width:720px){
   .hwrap{display:block;padding:0}
   .hrow{display:flex;align-items:center;gap:8px;padding:6px 0}
   .hrow.top1{padding-bottom:0}
   h1{font-size:16px;flex:1;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
   h1 small{display:none}
-  /* egen rad för ‹ datum ›, med Idag och Filter på raden under */
-  .dates{display:contents}
+  /* allt på en rad: ‹ datum › och sedan Idag och Filter som ikonknappar */
+  .hrow.daterow{gap:6px}
+  .dates{flex:1;min-width:0;flex-wrap:nowrap}
   .dates>label{display:none}
-  .hrow.daterow{flex-wrap:wrap}
-  .dates input[type=date]{flex:1 0 calc(100% - 128px);min-width:0;min-height:48px;text-align:center}
-  .btn.step{width:56px;min-height:48px}
-  .btn.step svg{width:28px;height:28px}
-  #todayBtn,#filterBtn{flex:1;justify-content:center}
+  .dates input[type=date]{flex:1;min-width:0;padding:6px 8px}
   .btn,.seg button{min-height:40px}
   input,select{min-height:40px;font-size:16px}   /* 16 px hindrar iOS från att zooma in vid fokus */
-  #filterBtn{display:inline-flex;align-items:center}
+  .dates input[type=date]{min-height:48px}
+  .btn.step{width:48px;min-height:48px}
+  .btn.step svg{width:28px;height:28px}
+  #todayBtn,#filterBtn{display:inline-flex;position:relative;flex:none;align-items:center;justify-content:center;width:40px;min-height:48px;padding:0}
+  .lbl{display:none}
+  .ico{display:block;width:22px;height:22px;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round}
+  #filterBtn .cnt{position:absolute;top:-4px;right:-4px;margin:0}
   .panel{display:none;flex-direction:column;gap:8px;padding:6px 0 10px}
   .panel.open{display:flex}
   .panel .ctl{flex-wrap:nowrap}
@@ -166,6 +170,17 @@ footer a{color:var(--accent)}
   .panel .seg{flex:1}
   .panel .seg button{flex:1}
   input[type=search]{width:100%}
+}
+/* på pekskärm öppnar ett tryck på datumet väljaren, så fältets egen kalenderikon tar bara plats */
+@media (max-width:720px) and (pointer:coarse){
+  .dates input[type=date]::-webkit-calendar-picker-indicator{display:none}
+  .dates input[type=date]{text-align:center}
+}
+/* smalaste telefonerna: smalare knappar så att datumet får plats */
+@media (max-width:359px){
+  .hrow.daterow,.dates{gap:4px}
+  .btn.step{width:40px}
+  #todayBtn,#filterBtn{width:36px}
 }
 @media (max-width:720px){ footer{margin-bottom:calc(24px + env(safe-area-inset-bottom))} }
 </style>
@@ -187,9 +202,9 @@ footer a{color:var(--accent)}
           <button class="btn step" id="prev" title="Föregående dag" aria-label="Föregående dag"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15 5l-7 7 7 7"/></svg></button>
           <input type="date" id="date">
           <button class="btn step" id="next" title="Nästa dag" aria-label="Nästa dag"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 5l7 7-7 7"/></svg></button>
-          <button class="btn" id="todayBtn">Idag</button>
+          <button class="btn" id="todayBtn" title="Idag" aria-label="Idag"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="5" width="18" height="16" rx="2"/><path d="M3 10h18M8 3v4M16 3v4"/><circle cx="12" cy="15.5" r="2" fill="currentColor"/></svg><span class="lbl">Idag</span></button>
         </div>
-        <button type="button" class="btn" id="filterBtn" aria-expanded="false" aria-controls="filters">Filter<span class="cnt" id="filterCnt" hidden></span></button>
+        <button type="button" class="btn" id="filterBtn" aria-expanded="false" aria-controls="filters" title="Filter" aria-label="Filter"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 5h16l-6 7.5V19l-4 2v-8.5z"/></svg><span class="lbl">Filter</span><span class="cnt" id="filterCnt" hidden></span></button>
       </div>
       <div class="panel" id="filters">
         <div class="ctl stack">
