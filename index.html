@@ -19,7 +19,7 @@
   --accent:#0b6bcb; --bar:#0b6bcb; --bar-low:#9db4cc;
   --actual:#0b6bcb; --preview:#c25e00;
   --ok:#14703f; --ok-soft:#e1f3e8; --warn:#8a5700; --warn-soft:#fcefd0; --gray:#566371; --gray-soft:#e9edf1;
-  --env:#14703f;
+  --env:#14703f; --uat:#9a5a00; --prod-env:#14703f;
   --cons:#0b5cad; --cons-soft:#e0eefc; --prod:#6b3fa0; --prod-soft:#efe6fa;
 }
 @media (prefers-color-scheme: dark){
@@ -28,7 +28,7 @@
     --accent:#5aa7f0; --bar:#5aa7f0; --bar-low:#3b566f;
     --actual:#5aa7f0; --preview:#f0a94a;
     --ok:#5cc88e; --ok-soft:#14301f; --warn:#e8b64f; --warn-soft:#352a10; --gray:#a3b0bb; --gray-soft:#222b33;
-    --env:#5cc88e;
+    --env:#5cc88e; --uat:#e8b64f; --prod-env:#5cc88e;
     --cons:#7bb8f5; --cons-soft:#14283b; --prod:#c3a1ec; --prod-soft:#2a1d3b;
   }
 }
@@ -56,12 +56,15 @@ h1{font-size:18px;margin:0 auto 0 0;font-weight:650;letter-spacing:-.01em}
 h1 small{display:block;font-size:12px;font-weight:400;color:var(--muted);letter-spacing:0}
 .ctl{display:flex;align-items:center;gap:6px;flex-wrap:wrap}
 .ctl>label{font-size:12px;color:var(--muted)}
-.seg{display:inline-flex;border:1px solid var(--line);border-radius:8px;overflow:hidden}
-.seg button{border:0;background:transparent;padding:6px 12px;font:inherit;color:var(--muted);cursor:pointer}
-.seg button+button{border-left:1px solid var(--line)}
+.seg{display:inline-flex;gap:3px;padding:3px;border:1px solid var(--line);border-radius:11px;background:var(--gray-soft)}
+.seg button{border:0;border-radius:7px;background:transparent;padding:6px 12px;font:inherit;color:var(--muted);cursor:pointer;transition:background-color .15s,color .15s,box-shadow .15s}
 .seg button[aria-pressed=true]{background:var(--accent);color:#fff}
-.seg button[data-env=uat][aria-pressed=true]{background:#b26a00}
-.seg button[data-env=prod][aria-pressed=true]{background:#14703f}
+.seg button[data-env=uat]{color:var(--uat)}
+.seg button[data-env=prod]{color:var(--prod-env)}
+.seg button[data-env=uat][aria-pressed=true]{background:var(--uat);color:#fff;box-shadow:0 1px 3px #0003}
+.seg button[data-env=prod][aria-pressed=true]{background:var(--prod-env);color:#fff;box-shadow:0 1px 3px #0003}
+.seg button[data-env]:not([aria-pressed=true]):hover{background:var(--surface)}
+.seg button:focus-visible,.btn:focus-visible,input:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
 [hidden]{display:none!important}
 input,select,.btn{font:inherit;color:var(--text);background:var(--surface);border:1px solid var(--line);border-radius:8px;padding:6px 10px}
 .btn{cursor:pointer}
@@ -72,6 +75,9 @@ input[type=search]{width:190px}
 .btn.step svg{width:22px;height:22px;fill:none;stroke:currentColor;stroke-width:2.75;stroke-linecap:round;stroke-linejoin:round}
 @media (hover:hover){.btn.step:hover{background:color-mix(in srgb,var(--accent) 22%,var(--surface))}}
 .btn.step:active{background:var(--accent);border-color:var(--accent);color:var(--surface);transform:scale(.96)}
+.dates input[type=date]{min-height:44px;padding:8px 12px;font-variant-numeric:tabular-nums;font-weight:550;letter-spacing:.015em;border-color:color-mix(in srgb,var(--accent) 32%,var(--line));transition:background-color .15s,border-color .15s,box-shadow .15s}
+.dates input[type=date].is-today{background:color-mix(in srgb,var(--accent) 13%,var(--surface));border-color:var(--accent);box-shadow:inset 0 0 0 1px color-mix(in srgb,var(--accent) 28%,transparent);font-weight:750;color:var(--accent)}
+.dates input[type=date].is-today:focus-visible{box-shadow:0 0 0 3px color-mix(in srgb,var(--accent) 22%,transparent)}
 .infoline{font-size:12px;color:var(--muted);display:flex;flex-wrap:wrap;gap:4px 14px}
 .envtag{font-weight:650;color:var(--env)}
 
@@ -828,6 +834,7 @@ function syncControls(){
   document.querySelectorAll('[data-env]').forEach(b => b.setAttribute('aria-pressed', b.dataset.env === state.env));
   document.querySelectorAll('[data-vat]').forEach(b => b.setAttribute('aria-pressed', b.dataset.vat === state.vat));
   $('#date').value = state.date;
+  $('#date').className = state.date === today() ? 'is-today' : '';
   $('#filter').value = state.filter;
   document.body.className = 'env-' + state.env;
   // antal filter som avviker från standardvärdena, så att man ser dem även när panelen är hopfälld
