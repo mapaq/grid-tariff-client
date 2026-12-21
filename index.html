@@ -71,10 +71,17 @@ input[type=search]{width:190px}
 
 main{max-width:1160px;margin:0 auto;padding:16px max(16px,env(safe-area-inset-right)) 16px max(16px,env(safe-area-inset-left))}
 .grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(100%,430px),1fr));gap:14px;align-items:start}
-.card{background:var(--surface);border:1px solid var(--line);border-radius:12px;padding:14px 16px}
+.card{background:var(--surface);border:1px solid var(--line);border-radius:12px}
+/* korten är hopfällda från start: bara rubrik och etiketter syns, resten fälls ut */
+details.tariff{margin:0;font-size:inherit;color:inherit}
+details.tariff>summary{position:relative;display:block;list-style:none;padding:14px 40px 14px 16px;border-radius:12px}
+details.tariff>summary::-webkit-details-marker{display:none}
+details.tariff>summary::after{content:'▾';position:absolute;top:13px;right:16px;font-size:16px;color:var(--muted)}
+details.tariff[open]>summary::after{content:'▴'}
+.card .body{padding:0 16px 14px}
 .card.expired{opacity:.7}
 .card h3{margin:0;font-size:16px;line-height:1.3}
-.badges{display:flex;flex-wrap:wrap;gap:6px;margin:6px 0 2px}
+.badges{display:flex;flex-wrap:wrap;gap:6px;margin:6px 0 0}
 .badge{font-size:11px;font-weight:600;padding:2px 8px;border-radius:99px;background:var(--gray-soft);color:var(--gray)}
 .badge.ok{background:var(--ok-soft);color:var(--ok)}
 .badge.warn{background:var(--warn-soft);color:var(--warn)}
@@ -531,6 +538,9 @@ const priceOf = c => c?.price ? (state.vat === 'inc' ? c.price.priceIncVat : c.p
 const sec = (title, inner) => inner ? `<div class="sec"><h4>${title}</h4>${inner}</div>` : '';
 
 let dynJobs = [];
+// Utfällda kort (per miljö), så att de förblir öppna när listan ritas om, t.ex. vid datumbyte.
+const openCards = new Set();
+const cardKey = t => `${state.env}|${t.id}`;
 // Timpriser som redan finns i cachen visas direkt. Övriga hämtas först efter en kort paus (så att snabb bläddring bland datum
 // inte skickar ett anrop per dag) och när kortet är nära skärmen, vilket håller nere antalet anrop mot API:t.
 let HYDRATE_DELAY_MS = 350, hydrateTimer = null;
@@ -616,13 +626,16 @@ function card(t, pats){
 
   const note = ref !== state.date ? `<div class="note">Tariffen gäller inte ${esc(state.date)} – avgifterna visas för ${esc(ref)}${dyns.length ? '; timpriser visas för valt datum' : ''}.</div>` : '';
   return `<article class="card ${st === 'expired' ? 'expired' : ''}">
-    <h3>${esc(t.name)}</h3>
-    <div class="badges"><span class="badge ${stCls}">${stLabel}</span>${dirBadge(t.direction)}<span class="badge code">${esc(t.product)}</span>${t.billingPeriod === 'P1M' ? '<span class="badge">Debiteras månadsvis</span>' : ''}</div>
+    <details class="tariff" data-card="${esc(cardKey(t))}"${openCards.has(cardKey(t)) ? ' open' : ''}>
+    <summary><h3>${esc(t.name)}</h3>
+    <div class="badges"><span class="badge ${stCls}">${stLabel}</span>${dirBadge(t.direction)}<span class="badge code">${esc(t.product)}</span>${t.billingPeriod === 'P1M' ? '<span class="badge">Debiteras månadsvis</span>' : ''}</div></summary>
+    <div class="body">
     <p class="meta">Giltig ${esc(periodText(t.validPeriod))}${t.published ? ' · publicerad ' + esc(d10(t.published)) : ''}</p>
     ${t.description ? `<p class="desc">${esc(t.description)}</p>` : ''}
     ${note}
     ${sec('Fast avgift', fixed)}${sec('Energi', energy)}${sec('Effekt', powerHtml)}
     ${tariffRawDetails(t)}
+    </div></details>
   </article>`;
 }
 
@@ -746,6 +759,7 @@ function render(){
     return;
   }
   $('#list').innerHTML = `<div class="grid">${list.map(t => card(t, d.patterns)).join('')}</div>`;
+  document.querySelectorAll('details.tariff').forEach(el => el.ontoggle = () => { el.open ? openCards.add(el.dataset.card) : openCards.delete(el.dataset.card); });
   scheduleJobs(dynJobs, renderToken);
 }
 
