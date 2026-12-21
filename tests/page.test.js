@@ -252,6 +252,11 @@ async function suite() {
   pricesShape = 'nested'; run(`priceCache.clear(); setDate('${DAY}')`); await sleep(200);
   ok(!get('#dyn-0').innerHTML.includes('class="chart signed"') && !get('#dyn-0').innerHTML.includes('nollinjen'), 'utan negativa priser: oförändrat diagram utan nollinje-förklaring');
 
+  run(`setDate('2026-10-26')`);
+  ok(get('#date').className === 'is-today', 'valt dagens datum får en tydlig visuell markering');
+  run(`setDate('${DAY}')`);
+  ok(get('#date').className === '', 'markeringen för dagens datum tas bort när en annan dag väljs');
+
   // datumet styrs bara från huvudet: kortets timpris visar vilket dygn det gäller, men har inga egna datumknappar
   const card1 = cardOf(get('#list').innerHTML, 'GN6KWST');
   ok(!card1.includes('data-step') && !card1.includes('Förra dagen') && !card1.includes('Nästa dag') && card1.includes('Timpris') && card1.includes('fre 20 nov. 2026'), 'timpriskortet har inga egna datumknappar men visar vilket dygn det gäller');
