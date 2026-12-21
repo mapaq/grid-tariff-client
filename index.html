@@ -266,57 +266,43 @@ const cache = {};            // env -> { tariffs, patterns, info }
 const priceCache = new Map(); // env|path -> Promise
 let renderToken = 0;
 
-// Datakälla: 'snapshot' = data/*.json som GitHub Actions hämtat (GitHub Pages),
-// 'live' = anrop via proxyn i server.py (lokal körning). Väljs automatiskt: finns data/manifest.json => snapshot.
-let SOURCE = null, manifest = null;
-async function detectSource(){
-  if (SOURCE) return SOURCE;
-  if (new URLSearchParams(location.search).get('source') === 'live') return (SOURCE = 'live');
-  try {
-    const r = await fetch('data/manifest.json', { cache: 'no-store' });
-    if (r.ok) { manifest = await r.json(); return (SOURCE = 'snapshot'); }
-  } catch {}
-  return (SOURCE = 'live');
-}
-const dataUrl = p => SOURCE === 'snapshot' ? `data/${state.env}/${p}.json` : `/api/${state.env}/${p}`;
-// Filnamn för en prissatt komponent i snapshot-läget. Måste matcha price_key() i scripts/fetch_data.py.
-function priceKey(c){
-  const q = new URL(c.url || '/prices', 'http://x').searchParams;
-  return (q.get('product') || q.get('componentId') || 'c-' + c.id).replace(/[^A-Za-z0-9_-]/g, '_');
-}
+// Alla anrop går direkt från webbläsaren till Göteborg Energis API (HOSTS ovan). Ingen egen backend och inga förgenererade filer.
+const apiUrl = (env, path) => `https://${HOSTS[env]}/gridtariff/v0/${path}`;
+const fetchedAt = new Map();   // url -> Date då svaret hämtades
+const fmtClock = d => d.toLocaleTimeString('sv-SE', { timeZone: TZ, hour: '2-digit', minute: '2-digit', second: '2-digit' });
 
 async function getJson(url){
-  const r = await fetch(url, { cache: 'no-store' });
+  let r;
+  try { r = await fetch(url, { cache: 'no-store' }); }
+  catch {
+    // fetch kastar TypeError både vid nätverksfel och när webbläsaren blockerar svaret (CORS) – de går inte att skilja åt
+    throw new Error(`Anropet till ${new URL(url).host} nådde inte fram. Kontrollera nätverket. Om API:t inte tillåter anrop från den här sidans adress (CORS) blockerar webbläsaren svaret.`);
+  }
   const text = await r.text();
   let j = null; try { j = JSON.parse(text); } catch {}
   if (!r.ok) throw new Error((j && (j.detail || j.title || j.error)) || `HTTP ${r.status}`);
   if (j === null) throw new Error('Svaret var inte giltig JSON');
+  fetchedAt.set(url, new Date());
   return j;
 }
 
 async function load(force = false){
   const env = state.env;
   if (force) {
-    delete cache[env]; SOURCE = null; manifest = null;
+    delete cache[env];
     for (const k of [...priceCache.keys()]) if (k.startsWith(env + '|')) priceCache.delete(k);
   }
-  await detectSource();
   if (cache[env]) return render();
-  $('#list').innerHTML = `<div class="state">Hämtar tariffer${SOURCE === 'live' ? ' från ' + esc(HOSTS[env]) : ''}…</div>`;
+  $('#list').innerHTML = `<div class="state">Hämtar tariffer från ${esc(HOSTS[env])}…</div>`;
   $('#info').innerHTML = '';
   try {
-    const m = manifest?.envs?.[env];
-    if (SOURCE === 'snapshot' && m && m.ok === false) {
-      throw new Error(`Senaste hämtningen av ${env.toUpperCase()}-data misslyckades${m.error ? ': ' + m.error : ''}`);
-    }
-    const [t, info] = await Promise.all([getJson(dataUrl('tariffs')), getJson(dataUrl('info')).catch(() => null)]);
+    const tUrl = apiUrl(env, 'tariffs');
+    const [t, info] = await Promise.all([getJson(tUrl), getJson(apiUrl(env, 'info')).catch(() => null)]);
     const patterns = Object.fromEntries((t.calendarPatterns || []).map(p => [p.reference, p]));
-    cache[env] = { tariffs: t.tariffs || [], patterns, info };
+    cache[env] = { tariffs: t.tariffs || [], patterns, info, fetchedAt: fetchedAt.get(tUrl) };
   } catch (e) {
     if (state.env !== env) return;
-    const hint = location.protocol === 'file:'
-      ? '<br><br>Sidan måste startas via servern: kör <code>python3 server.py</code> och öppna <code>http://localhost:8000</code>.' : '';
-    $('#list').innerHTML = `<div class="state err"><b>Kunde inte hämta tariffer (${esc(env.toUpperCase())}).</b><br>${esc(e.message)}${hint}<br><br><button class="btn" id="retry">Försök igen</button></div>`;
+    $('#list').innerHTML = `<div class="state err"><b>Kunde inte hämta tariffer (${esc(env.toUpperCase())}).</b><br>${esc(e.message)}<br><br><button class="btn" id="retry">Försök igen</button></div>`;
     $('#retry').onclick = () => load(true);
     return;
   }
@@ -331,8 +317,8 @@ function pricePath(c, date){
   return u.pathname.replace(/^\/+/, '').replace(/^gridtariff\/v0\//, '') + '?' + u.searchParams.toString();
 }
 function fetchPrices(c, date){
-  // snapshot: en fil per komponent med hela hämtade perioden (sidan filtrerar på datum); live: /prices för valt datum
-  const url = SOURCE === 'snapshot' ? `data/${state.env}/prices/${priceKey(c)}.json` : `/api/${state.env}/${pricePath(c, date)}`;
+  // date utelämnat => API:ts standardperiod. Används för att hitta vilka dagar som har priser.
+  const url = apiUrl(state.env, pricePath(c, date));
   const key = `${state.env}|${url}`;
   if (!priceCache.has(key)) {
     const p = getJson(url);
@@ -540,13 +526,16 @@ async function hydrate(job, token){
   try {
     const json = await fetchPrices(job.comp, job.ref);
     if (token !== renderToken) return;
-    if (json && json.error) return fail(`Hämtningen av timpriser misslyckades vid senaste körningen: ${esc(json.error)}`);
     const pts = extractPoints(json);
     const hourObjs = bucketHours(pts, job.ref);
     const hours = hourObjs.map(h => { const v = pickVat(h); return v == null ? null : v; });
     const kinds = hourObjs.map(h => h.kind);
     if (!hours.some(v => v != null)) {
-      const r = priceRange(pts);
+      let r = priceRange(pts);
+      if (!r) {   // inga priser för valt datum: kolla vilka dagar API:t har priser för (standardperioden)
+        try { r = priceRange(extractPoints(await fetchPrices(job.comp, null))); } catch {}
+        if (token !== renderToken) return;
+      }
       const jump = (d, label) => `<button type="button" class="btn" data-goto="${esc(d)}">${label} ${esc(d)}</button>`;
       const where = r ? `Servern har priser för ${esc(r.first)}${r.last !== r.first ? ' – ' + esc(r.last) : ''}. ` + [job.ref > r.first ? jump(r.first, 'Gå till första dagen') : '', job.ref < r.last ? jump(r.last, 'Gå till sista dagen') : ''].filter(Boolean).join(' ') : '';
       return fail(`Inga timpriser för ${esc(job.ref)}.${pts.length ? '' : ' Svaret innehöll inga prispunkter som kunde tolkas.'} ${where}`, json);
@@ -560,15 +549,11 @@ async function hydrate(job, token){
   }
 }
 const fmtTime = iso => new Date(iso).toLocaleString('sv-SE', { timeZone: TZ, dateStyle: 'medium', timeStyle: 'short' });
-// Vilket anrop rådatat kommer från: miljö, GET-adress mot Göteborg Energi, och hur sidan fick svaret (snapshot-fil eller live).
-function sourceHtml({ endpoint, file, part }){
-  const env = state.env;
-  const fetched = SOURCE === 'snapshot' ? manifest?.envs?.[env]?.fetchedAt : null;
-  const how = SOURCE === 'snapshot'
-    ? `Snapshot${fetched ? ' hämtad ' + esc(fmtTime(fetched)) : ''} · lagrad i filen <code>${esc(file)}</code>`
-    : 'Hämtad live via server.py';
-  return `<div class="src"><span class="envtag">${esc(env.toUpperCase())}</span><b>Källa:</b> <code>GET https://${esc(HOSTS[env])}/gridtariff/v0/${esc(endpoint)}</code>`
-    + (part ? `<br>${part}` : '') + `<br>${how}</div>`;
+// Vilket anrop rådatat kommer från: miljö, GET-adress mot Göteborg Energi och när webbläsaren hämtade svaret.
+function sourceHtml({ url, part }){
+  const env = state.env, t = fetchedAt.get(url);
+  return `<div class="src"><span class="envtag">${esc(env.toUpperCase())}</span><b>Källa:</b> <code>GET ${esc(url)}</code>`
+    + (part ? `<br>${part}` : '') + `<br>Hämtad direkt från API:t i webbläsaren${t ? ' kl ' + esc(fmtClock(t)) : ''}</div>`;
 }
 function preJson(json){
   let s = ''; try { s = JSON.stringify(json, null, 2); } catch {}
@@ -577,14 +562,14 @@ function preJson(json){
 }
 // Rådata för timpriser (/prices)
 function rawDetails(json, job){
-  const src = sourceHtml({ endpoint: pricePath(job.comp, SOURCE === 'snapshot' ? null : job.ref), file: `data/${state.env}/prices/${priceKey(job.comp)}.json` });
+  const src = sourceHtml({ url: apiUrl(state.env, pricePath(job.comp, job.ref)) });
   return `<details class="raw"><summary>Rådata · timpriser (från /prices)</summary>${src}${preJson(json)}</details>`;
 }
 // Rådata för själva tariffobjektet (/tariffs)
 function tariffRawDetails(t){
   const idx = cache[state.env].tariffs.indexOf(t);
   const part = `Visar objektet <code>tariffs[${idx}]</code> (produkt <code>${esc(t.product)}</code>, id <code>${esc(t.id)}</code>) ur svaret. Kalendermönster (<code>calendarPatterns</code>) ligger på toppnivå i svaret, utanför objektet.`;
-  return `<details class="raw"><summary>Rådata · tariffobjekt (från /tariffs)</summary>${sourceHtml({ endpoint: 'tariffs', file: `data/${state.env}/tariffs.json`, part })}${preJson(t)}</details>`;
+  return `<details class="raw"><summary>Rådata · tariffobjekt (från /tariffs)</summary>${sourceHtml({ url: apiUrl(state.env, 'tariffs'), part })}${preJson(t)}</details>`;
 }
 
 /* ---------- sidan ---------- */
@@ -595,9 +580,7 @@ function renderInfo(){
     + (i ? `<span>${esc(i.operator)}</span><span>API v${esc(i.apiVersion)} · impl. ${esc(i.implementationVersion)}</span>` : '')
     + (upd ? `<span>Tariffdata uppdaterad ${esc(upd)}</span>` : '')
     + (d ? `<span>${d.tariffs.length} tariffer</span>` : '');
-  const fetched = SOURCE === 'snapshot' ? manifest?.envs?.[state.env]?.fetchedAt : null;
-  $('#info').innerHTML += SOURCE === 'live' ? '<span>Live via server.py</span>'
-    : fetched ? `<span>Snapshot hämtad ${esc(new Date(fetched).toLocaleString('sv-SE', { timeZone: TZ, dateStyle: 'medium', timeStyle: 'short' }))}</span>` : '';
+  if (d?.fetchedAt) $('#info').innerHTML += `<span>Live från API:t · hämtad kl ${esc(fmtClock(d.fetchedAt))}</span>`;
 }
 function render(){
   const d = cache[state.env];

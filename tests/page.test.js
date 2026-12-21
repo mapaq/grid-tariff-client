@@ -1,5 +1,5 @@
 // Kör index.html:s script i en Node-vm med en minimal DOM-stub och fixtures som speglar riktiga Prod-svar.
-// Körs i två lägen: "snapshot" (data/*.json från GitHub Actions) och "live" (/api/... via server.py).
+// Sidan anropar Göteborg Energis API direkt från webbläsaren; här mockas fetch mot de riktiga adresserna.
 //   node tests/page.test.js
 const fs = require('fs'), vm = require('vm'), path = require('path');
 const html = fs.readFileSync(path.join(__dirname, '..', 'index.html'), 'utf8');
@@ -51,9 +51,7 @@ const calendarPatterns = [
   { reference: 'weekends', frequency: 'P1W', days: [6, 7], dates: [] },
   { reference: 'holidays', frequency: 'P1Y', days: [], dates: ['2026-12-24', '2026-12-25', '2027-01-01'] }];
 const info = { name: 'Grid Tariff API', apiVersion: '0.3.2', implementationVersion: '0.5.1', tariffDataLastUpdated: '2026-10-19T16:08:31+00:00', operator: 'Göteborg Energi Nät AB', timeZone: 'Europe/Stockholm' };
-const manifest = { generatedAt: '2026-10-26T16:00:00+00:00', envs: {
-  prod: { ok: true, fetchedAt: '2026-10-26T16:00:00+00:00' },
-  uat: { ok: false, fetchedAt: '2026-10-26T16:00:00+00:00', error: 'HTTP 503 från uat' } } };
+const PROD = 'https://api.goteborgenergi.cloud/gridtariff/v0/', UAT = 'https://api.uat.goteborgenergi.cloud/gridtariff/v0/';
 
 // /prices-fixture: gissat format (timvisa punkter med validPeriod + price) – tolkningen är tolerant
 function pricesFor(date, shape) {
@@ -92,9 +90,9 @@ const nbsp = s => s.replace(/ /g, ' ');   // sv-SE använder hårt mellanslag s
 let fails = 0;
 const ok = (cond, msg) => { console.log((cond ? '  PASS ' : '  FAIL ') + msg); if (!cond) fails++; };
 
-async function suite(mode) {
-  console.log(`\n== läge: ${mode} ==`);
+async function suite() {
   const els = {}, fetchLog = [];
+  let uatFailure = 'cors';
   const el = () => ({ innerHTML: '', className: '', value: '', style: {}, isConnected: true, dataset: {}, setAttribute() {} });
   const get = k => els[k] || (els[k] = el());
   let pricesShape = 'nested';
@@ -106,19 +104,16 @@ async function suite(mode) {
     location: { protocol: 'http:', search: '' },
     fetch: async url => {
       fetchLog.push(url);
-      if (mode === 'snapshot') {
-        if (url === 'data/manifest.json') return reply(200, manifest);
-        if (url === 'data/prod/tariffs.json') return reply(200, { tariffs, calendarPatterns });
-        if (url === 'data/prod/info.json') return reply(200, info);
-        if (url === 'data/prod/prices/GN6KWST.json') return reply(200, pricesFor(DAY, pricesShape));
-        return reply(404, { error: 'nope' });
+      if (url.startsWith(UAT)) {
+        if (uatFailure === 'cors') throw new TypeError('Failed to fetch');   // så ser CORS-blockering ut för sidan
+        return reply(503, { detail: 'Service Unavailable' });
       }
-      if (url === 'data/manifest.json') return reply(404, { error: 'nope' });
-      if (url === '/api/prod/tariffs') return reply(200, { tariffs, calendarPatterns });
-      if (url === '/api/prod/info') return reply(200, info);
-      if (url.startsWith('/api/prod/prices?')) {
+      if (url === PROD + 'tariffs') return reply(200, { tariffs, calendarPatterns });
+      if (url === PROD + 'info') return reply(200, info);
+      if (url.startsWith(PROD + 'prices?')) {
         const q = new URLSearchParams(url.split('?')[1]);
-        return reply(200, q.get('date') === DAY ? pricesFor(DAY, pricesShape) : { prices: [] });
+        // med date: bara det dygnet; utan date: standardperioden (här: dygnet DAY)
+        return reply(200, !q.get('date') || q.get('date') === DAY ? pricesFor(DAY, pricesShape) : { prices: [] });
       }
       return reply(404, { error: 'nope' });
     },
@@ -128,7 +123,6 @@ async function suite(mode) {
   run(`setDate('2026-10-26')`); await sleep(200);
 
   let list = get('#list').innerHTML;
-  ok(run('SOURCE') === mode, `datakälla identifierad som ${mode}`);
   ok(!list.includes('1 776'), 'utgången 2025-tariff döljs i standardfiltret');
   ok(!list.includes('class="group"') && count(list, /class="grid"/g) === 1, 'inga grupprubriker: ett enda rutnät');
   ok(cardOf(list, 'GNM63').includes('>Förbrukning</span>') && cardOf(list, 'GN6KW').includes('>Förbrukning</span>') && cardOf(list, 'GNSPAT').includes('>Inmatning</span>'), 'varje kort har en etikett för förbrukning/inmatning');
@@ -138,29 +132,28 @@ async function suite(mode) {
   ok(gnm.includes('23 öre/kWh') && gnm.includes('68 öre/kWh'), 'energi 23 öre + summa 68 öre/kWh');
   ok(gnm.includes('49 kr/kW/mån') && !gnm.includes('class="chart"'), 'platt effektavgift 49 kr/kW/mån utan diagram');
   // rådata för tariffobjektet (/tariffs) med tydlig källa
-  const how = mode === 'snapshot' ? 'Snapshot hämtad' : 'Hämtad live via server.py';
-  ok(gnm.includes('Rådata · tariffobjekt (från /tariffs)') && gnm.includes('GET https://api.goteborgenergi.cloud/gridtariff/v0/tariffs') && gnm.includes('tariffs[1]') && gnm.includes(how), 'tariffkortet har rådatavy med källa (endpoint, objektindex, ' + (mode === 'snapshot' ? 'snapshot' : 'live') + ')');
-  ok(mode === 'live' || gnm.includes('data/prod/tariffs.json'), 'snapshot: anger filen data/prod/tariffs.json');
+  const how = 'Hämtad direkt från API:t i webbläsaren kl ';
+  ok(gnm.includes('Rådata · tariffobjekt (från /tariffs)') && gnm.includes('GET ' + PROD + 'tariffs') && gnm.includes('tariffs[1]') && gnm.includes(how), 'tariffkortet har rådatavy med källa (anrop, objektindex, hämtningstid)');
+  ok(!gnm.includes('data/prod') && !gnm.includes('server.py') && !gnm.includes('Snapshot'), 'ingen hänvisning till filer eller server');
   ok(gnm.includes('&quot;product&quot;: &quot;GNM63&quot;') && gnm.includes('&quot;validPeriod&quot;'), 'rådatat är hela tariffobjektet som JSON');
   ok(count(list, /Rådata · tariffobjekt/g) === count(list, /<article/g), 'varje tariffkort har en rådatavy');
   const st = cardOf(list, 'GN6KWST');
   ok(st.includes('Kommande') && st.includes('avgifterna visas för 2026-12-01') && st.includes('Tariffen börjar gälla 2026-12-01'), 'timpris-tariff markeras Kommande, avgifter klampas till 2026-12-01 och timpriser visas för valt datum');
   let d0 = get('#dyn-0').innerHTML;
-  ok(d0.includes('Inga timpriser för 2026-10-26') && (mode === 'live' || (d0.includes('Servern har priser för 2026-11-20') && d0.includes('data-goto="2026-11-20"'))), 'datum utan priser: tydligt meddelande' + (mode === 'snapshot' ? ' + hopp till dagen som har priser' : ''));
-  if (mode === 'snapshot') {
-    get('#list').onclick({ target: { closest: sel => sel === '[data-goto]' ? { dataset: { goto: '2026-11-20' } } : null } }); await sleep(200);
-    ok(run('state.date') === DAY, 'hoppknappen går till första dagen med priser');
-  } else { run(`setDate('${DAY}')`); await sleep(200); }
+  ok(d0.includes('Inga timpriser för 2026-10-26') && d0.includes('Servern har priser för 2026-11-20') && d0.includes('data-goto="2026-11-20"'), 'datum utan priser: tydligt meddelande + hopp till dagen som har priser (standardperioden hämtas utan date)');
+  ok(fetchLog.includes(PROD + 'prices?product=GN6KWST'), 'standardperioden hämtas utan date-parameter');
+  get('#list').onclick({ target: { closest: sel => sel === '[data-goto]' ? { dataset: { goto: '2026-11-20' } } : null } }); await sleep(200);
+  ok(run('state.date') === DAY, 'hoppknappen går till första dagen med priser');
   d0 = get('#dyn-0').innerHTML;
   ok(count(d0, /class="bar /g) === 24 && d0.includes('Högst'), 'timpris-diagram visas för dag före tariffens start (24 staplar + statistik)');
   ok(cardOf(get('#list').innerHTML, 'GN6KWST').includes('Tariffen börjar gälla 2026-12-01') && cardOf(get('#list').innerHTML, 'GN6KWST').includes('gäller alltså inte än'), 'kortet säger tydligt att tariffen inte börjat gälla');
   const rawP = get('#dyn-0').innerHTML;
-  ok(rawP.includes('Rådata · timpriser (från /prices)') && rawP.includes('GET https://api.goteborgenergi.cloud/gridtariff/v0/prices?product=GN6KWST' + (mode === 'live' ? '&amp;date=' + DAY : '')) && rawP.includes(how), 'timpris-rådatat anger källa (/prices-anrop' + (mode === 'live' ? ' med datum' : ', snapshot') + ')');
-  ok(mode === 'live' || rawP.includes('data/prod/prices/GN6KWST.json'), 'snapshot: anger prisfilen');
-  const wantUrl = mode === 'snapshot' ? 'data/prod/prices/GN6KWST.json' : `/api/prod/prices?product=GN6KWST&date=${DAY}`;
+  ok(rawP.includes('Rådata · timpriser (från /prices)') && rawP.includes('GET ' + PROD + 'prices?product=GN6KWST&amp;date=' + DAY) && rawP.includes(how), 'timpris-rådatat anger källa (/prices-anrop med datum, hämtningstid)');
+  const wantUrl = `${PROD}prices?product=GN6KWST&date=${DAY}`;
   ok(fetchLog.includes(wantUrl), `hämtar ${wantUrl}`);
+  ok(fetchLog.every(u => u.startsWith('https://api.')), 'alla anrop går direkt till API:t (inga filer, ingen proxy)');
   run(`setDate('2026-10-26')`); await sleep(100);
-  ok(get('#info').innerHTML.includes(mode === 'snapshot' ? 'Snapshot hämtad' : 'Live via server.py'), 'inforaden visar datakälla');
+  ok(get('#info').innerHTML.includes('Live från API:t · hämtad kl '), 'inforaden visar att datan är live och när den hämtades');
   let g6 = cardOf(list, 'GN6KW');
   ok(!g6.includes('class="chart"') && g6.includes('0 kr/kW/mån'), 'sommar (okt): enbart "låg" 0 kr/kW, inget diagram');
 
@@ -219,15 +212,17 @@ async function suite(mode) {
   ctx.document.onkeydown({ key: 'ArrowRight', target: { tagName: 'INPUT' } });
   ok(run('state.date') === DAY, 'piltangenter ignoreras i inmatningsfält');
 
-  if (mode === 'snapshot') {
-    run(`state.env='uat'; load()`); await sleep(200);
-    ok(get('#list').innerHTML.includes('misslyckades') && get('#list').innerHTML.includes('HTTP 503 från uat'), 'miljö med misslyckad hämtning visar felet');
-  }
+  // fel mot UAT: nätverks-/CORS-fel och HTTP-fel ger tydliga meddelanden och en "Försök igen"-knapp
+  run(`state.env='uat'; load()`); await sleep(200);
+  let le = get('#list').innerHTML;
+  ok(le.includes('Kunde inte hämta tariffer (UAT)') && le.includes('api.uat.goteborgenergi.cloud nådde inte fram') && le.includes('CORS') && le.includes('Försök igen'), 'CORS-/nätverksfel: tydligt felmeddelande med värdnamn');
+  uatFailure = 'http'; run(`load(true)`); await sleep(200);
+  le = get('#list').innerHTML;
+  ok(le.includes('Kunde inte hämta tariffer (UAT)') && le.includes('Service Unavailable'), 'HTTP-fel från API:t visas');
 }
 
 (async () => {
-  await suite('snapshot');
-  await suite('live');
+  await suite();
   console.log(fails ? `\n${fails} FAIL` : '\nAlla tester gick igenom');
   process.exit(fails ? 1 : 0);
 })();
