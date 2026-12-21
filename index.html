@@ -328,7 +328,11 @@ async function getJson(url){
   }
   const text = await r.text();
   let j = null; try { j = JSON.parse(text); } catch {}
-  if (!r.ok) throw new Error((j && (j.detail || j.title || j.error)) || `HTTP ${r.status}`);
+  if (!r.ok) {
+    const err = new Error((j && (j.detail || j.title || j.error)) || `HTTP ${r.status}`);
+    err.status = r.status; err.retryAfter = r.headers && r.headers.get ? r.headers.get('Retry-After') : null;
+    throw err;
+  }
   if (j === null) throw new Error('Svaret var inte giltig JSON');
   fetchedAt.set(url, new Date());
   return j;
@@ -364,12 +368,21 @@ function pricePath(c, date){
   if (date) u.searchParams.set('date', date);
   return u.pathname.replace(/^\/+/, '').replace(/^gridtariff\/v0\//, '') + '?' + u.searchParams.toString();
 }
+// Prisanrop går via en kö med högst PRICE_CONCURRENCY samtidiga anrop, så att API:ts gräns för antal anrop (HTTP 429) inte nås.
+let PRICE_CONCURRENCY = 2, priceActive = 0;
+const priceWaiting = [];
+function queued(fn){
+  return new Promise((resolve, reject) => {
+    const start = () => { priceActive++; Promise.resolve().then(fn).then(resolve, reject).finally(() => { priceActive--; const next = priceWaiting.shift(); if (next) next(); }); };
+    priceActive < PRICE_CONCURRENCY ? start() : priceWaiting.push(start);
+  });
+}
 function fetchPrices(c, date){
   // date utelämnat => API:ts standardperiod. Används för att hitta vilka dagar som har priser.
   const url = apiUrl(state.env, pricePath(c, date));
   const key = `${state.env}|${url}`;
   if (!priceCache.has(key)) {
-    const p = getJson(url);
+    const p = queued(() => getJson(url));
     p.catch(() => priceCache.delete(key));
     priceCache.set(key, p);
   }
@@ -518,6 +531,32 @@ const priceOf = c => c?.price ? (state.vat === 'inc' ? c.price.priceIncVat : c.p
 const sec = (title, inner) => inner ? `<div class="sec"><h4>${title}</h4>${inner}</div>` : '';
 
 let dynJobs = [];
+// Timpriser som redan finns i cachen visas direkt. Övriga hämtas först efter en kort paus (så att snabb bläddring bland datum
+// inte skickar ett anrop per dag) och när kortet är nära skärmen, vilket håller nere antalet anrop mot API:t.
+let HYDRATE_DELAY_MS = 350, hydrateTimer = null;
+const jobKey = j => `${state.env}|${apiUrl(state.env, pricePath(j.comp, j.ref))}`;
+const lazyObserver = typeof IntersectionObserver === 'function'
+  ? new IntersectionObserver(entries => entries.forEach(en => {
+      if (!en.isIntersecting) return;
+      lazyObserver.unobserve(en.target);
+      const j = dynJobs.find(j => j.id === en.target.id);
+      if (j && j.token === renderToken) hydrate(j, j.token);
+    }), { rootMargin: '300px 0px' })
+  : null;
+function scheduleJobs(jobs, token){
+  clearTimeout(hydrateTimer);
+  if (lazyObserver && lazyObserver.disconnect) lazyObserver.disconnect();   // släpp korten från föregående rendering
+  const later = [];
+  for (const j of jobs) { j.token = token; (priceCache.has(jobKey(j)) ? hydrate(j, token) : later.push(j)); }
+  if (!later.length) return;
+  hydrateTimer = setTimeout(() => {
+    if (token !== renderToken) return;
+    for (const j of later) {
+      const el = document.getElementById(j.id);
+      if (lazyObserver && el) lazyObserver.observe(el); else hydrate(j, token);
+    }
+  }, HYDRATE_DELAY_MS);
+}
 function card(t, pats){
   const st = tariffStatus(t, state.date);
   const ref = clampDate(state.date, t.validPeriod);
@@ -587,9 +626,21 @@ function card(t, pats){
   </article>`;
 }
 
+// Vid HTTP 429 (för många anrop) väntar vi enligt Retry-After och försöker igen några gånger. onWait uppdaterar texten på sidan.
+let RETRY_WAIT_S = [3, 8];
+async function fetchPricesRetry(comp, date, onWait){
+  for (let attempt = 0; ; attempt++) {
+    try { return await fetchPrices(comp, date); }
+    catch (e) {
+      if (e.status !== 429 || attempt >= RETRY_WAIT_S.length) throw e;
+      const secs = Math.min(Math.max(Number.isFinite(+e.retryAfter) && e.retryAfter !== null && e.retryAfter !== '' ? +e.retryAfter : RETRY_WAIT_S[attempt], 0), 30);
+      if (!(await onWait(secs, attempt + 1))) throw e;
+    }
+  }
+}
 // Hämtar timpriserna för job.ref. Först anropet med date; ger det inget för dagen (tomt svar eller fel) provas API:ts
 // standardperiod, som kan innehålla dagen även om date-parametern inte ger historik.
-async function loadDay(job){
+async function loadDay(job, onWait){
   const { comp, ref } = job;
   const read = (json, url) => {
     const pts = extractPoints(json), hourObjs = bucketHours(pts, ref);
@@ -597,9 +648,11 @@ async function loadDay(job){
   };
   const dateUrl = apiUrl(state.env, pricePath(comp, ref)), defUrl = apiUrl(state.env, pricePath(comp, null));
   let first = null, firstErr = null, def = null;
-  try { first = read(await fetchPrices(comp, ref), dateUrl); } catch (e) { firstErr = e; }
+  try { first = read(await fetchPricesRetry(comp, ref, onWait), dateUrl); } catch (e) { firstErr = e; }
   if (first?.any) return first;
-  try { def = read(await fetchPrices(comp, null), defUrl); } catch (e) { if (firstErr) throw firstErr; }
+  // standardperioden provas bara när svaret var tomt eller klientfel (t.ex. 400/404), aldrig vid 429, 5xx eller nätverksfel
+  if (firstErr && !(firstErr.status >= 400 && firstErr.status < 500 && firstErr.status !== 429)) throw firstErr;
+  try { def = read(await fetchPricesRetry(comp, null, onWait), defUrl); } catch (e) { if (firstErr) throw firstErr; }
   if (def?.any) return { ...def, viaDefault: true };
   if (!first && !def) throw firstErr;
   const shown = first || def;
@@ -609,8 +662,15 @@ async function hydrate(job, token){
   const el = document.getElementById(job.id);
   if (!el) return;
   const fail = (msg, raw, url) => { if (token === renderToken && el.isConnected) el.innerHTML = `<p class="hint">${msg}</p>` + (raw ? rawDetails(raw, url) : ''); };
+  const onWait = async (secs, n) => {
+    if (token !== renderToken || !el.isConnected) return false;
+    el.className = 'hint';
+    el.innerHTML = `API:t begränsar antalet anrop (HTTP 429). Försöker igen om ${Math.ceil(secs)} s… (försök ${n} av ${RETRY_WAIT_S.length})`;
+    await new Promise(r => setTimeout(r, secs * 1000));
+    return token === renderToken && el.isConnected;
+  };
   try {
-    const r = await loadDay(job);
+    const r = await loadDay(job, onWait);
     if (token !== renderToken) return;
     if (!r.any) {
       const rg = r.range;
@@ -627,6 +687,7 @@ async function hydrate(job, token){
     el.className = '';
     el.innerHTML = `<div class="chart-title">${statsHtml(hours, unit)}</div>${via}${legendHtml(r.hourObjs)}${chartHtml(hours, unit, nowH, kinds)}${rawDetails(r.json, r.url)}`;
   } catch (e) {
+    if (e.status === 429) return fail(`API:t begränsar antalet anrop just nu (HTTP 429), så timpriserna kunde inte hämtas. Vänta en stund. <button type="button" class="btn" data-retry="${esc(job.id)}">Försök igen</button>`);
     fail(`Kunde inte hämta timpriser: ${esc(e.message)}`);
   }
 }
@@ -685,8 +746,7 @@ function render(){
     return;
   }
   $('#list').innerHTML = `<div class="grid">${list.map(t => card(t, d.patterns)).join('')}</div>`;
-  const token = renderToken;
-  dynJobs.forEach(j => hydrate(j, token));
+  scheduleJobs(dynJobs, renderToken);
 }
 
 /* ---------- händelser ---------- */
@@ -736,6 +796,12 @@ $('#list').onclick = e => {
   const c = e.target && e.target.closest ? e.target : null;
   const g = c && c.closest('[data-goto]');
   if (g) return setDate(g.dataset.goto);
+  const rt = c && c.closest('[data-retry]');
+  if (rt) {
+    const j = dynJobs.find(j => j.id === rt.dataset.retry), el = j && document.getElementById(j.id);
+    if (j && el) { el.className = 'hint'; el.innerHTML = 'Hämtar timpriser…'; hydrate(j, renderToken); }
+    return;
+  }
 };
 document.onkeydown = e => {
   if (e.key === 'Escape') return setPanel(false);

@@ -54,6 +54,8 @@ const histTariffs = [
   histTariff('Hist B: komponent börjar senare', 'GNLATE', [dyn('Timpris sent', 'GNLATE', vp('2026-11-25', '2028-01-01'))]),
   histTariff('Hist C: date-anrop ger fel, standardperioden har dagen', 'GNDEF', [dyn('Timpris standardperiod', 'GNDEF', vp('2026-01-01', '2028-01-01'))]),
   histTariff('Hist D: date-anrop ger fel, standardperioden saknar dagen', 'GNERR', [dyn('Timpris fel', 'GNERR', vp('2026-01-01', '2028-01-01'))]),
+  histTariff('Hist E: API:t svarar 429', 'GN429', [dyn('Timpris 429', 'GN429', vp('2026-01-01', '2028-01-01'))]),
+  ...[1, 2, 3, 4, 5].map(i => histTariff(`Hist K${i}: många kort`, 'GNCONC' + i, [dyn('Timpris ' + i, 'GNCONC' + i, vp('2026-01-01', '2028-01-01'))])),
 ];
 const calendarPatterns = [
   { reference: 'weekdays', frequency: 'P1W', days: [1, 2, 3, 4, 5], dates: [] },
@@ -102,11 +104,13 @@ const ok = (cond, msg) => { console.log((cond ? '  PASS ' : '  FAIL ') + msg); i
 async function suite() {
   const els = {}, fetchLog = [];
   let uatFailure = 'cors', withHistory = false;
+  let ioAuto = true, ioInstance = null; const ioObserved = [];                      // IntersectionObserver-attrapp (utlöses direkt om ioAuto)
+  let inflight = 0, maxInflight = 0, calls429 = 0, mode429 = 'off';
   let NOW = Date.parse('2026-10-26T12:00:00+01:00');   // fast klocka: "idag" är 2026-10-26
   class FakeDate extends Date { constructor(...a) { if (a.length) super(...a); else super(NOW); } static now() { return NOW; } }
   const listeners = {};
   const el = () => ({ innerHTML: '', className: '', value: '', style: {}, isConnected: true, dataset: {}, attrs: {}, setAttribute(k, v) { this.attrs[k] = v; } });
-  const get = k => els[k] || (els[k] = el());
+  const get = k => els[k] || (els[k] = Object.assign(el(), { id: k.startsWith('#') ? k.slice(1) : '' }));
   let pricesShape = 'nested';
   const reply = (status, obj) => ({ ok: status < 400, status, text: async () => JSON.stringify(obj), json: async () => obj });
   const ctx = vm.createContext({
@@ -115,6 +119,7 @@ async function suite() {
     localStorage: { getItem: () => null, setItem() {} },
     location: { protocol: 'http:', search: '' },
     scrollY: 0,
+    IntersectionObserver: class { constructor(cb) { this.cb = cb; ioInstance = this; } observe(el) { ioObserved.push(el.id); if (ioAuto) setTimeout(() => this.cb([{ isIntersecting: true, target: el }]), 0); } unobserve() {} },
     addEventListener: (t, f) => { listeners[t] = f; },
     fetch: async url => {
       fetchLog.push(url);
@@ -127,6 +132,11 @@ async function suite() {
       if (url.startsWith(PROD + 'prices?')) {
         const q = new URLSearchParams(url.split('?')[1]);
         const prod = q.get('product');
+        inflight++; maxInflight = Math.max(maxInflight, inflight); await sleep(10); inflight--;
+        if (prod === 'GN429') {
+          calls429++;
+          if (mode429 === 'always' || (mode429 === 'twice' && calls429 <= 2)) return reply(429, { detail: 'Too Many Requests' });
+        }
         if (prod === 'GNDEF' || prod === 'GNERR') {   // API:t vill inte svara på date-anrop, men standardperioden finns
           if (q.get('date')) return reply(400, { detail: 'Datum utanför tillåtet intervall' });
           return reply(200, prod === 'GNDEF' ? pricesFor(DAY, pricesShape) : { prices: [] });
@@ -138,7 +148,8 @@ async function suite() {
     },
   });
   const run = code => vm.runInContext(code, ctx);
-  vm.runInContext(script, ctx); await sleep(200);
+  // snabba tester: ingen paus före prishämtning och korta omförsök. Paus, kö och omförsök testas separat nedan.
+  vm.runInContext(script.replace('let HYDRATE_DELAY_MS = 350', 'let HYDRATE_DELAY_MS = 0').replace('let RETRY_WAIT_S = [3, 8]', 'let RETRY_WAIT_S = [0.02, 0.02]'), ctx); await sleep(200);
   run(`setDate('2026-10-26')`); await sleep(200);
 
   let list = get('#list').innerHTML;
@@ -273,7 +284,39 @@ async function suite() {
   ok(count(hC.chart, /class="bar /g) === 24 && hC.chart.includes('kommer från API:ts standardperiod') && hC.chart.includes('GET ' + PROD + 'prices?product=GNDEF</code>'), 'date-anropet ger fel men standardperioden har dagen: diagram + förklaring + rätt källa i rådatat');
   const hD = dynHtml('GNERR');
   ok(!hD.chart.includes('class="bar ') && hD.chart.includes('Inga timpriser för 2026-11-20') && hD.chart.includes('Anropet med datum gav ett fel: Datum utanför tillåtet intervall'), 'båda vägarna utan data: tydligt meddelande med API:ts eget felmeddelande');
-  withHistory = false; run('load(true)'); await sleep(300);
+
+  // antal anrop: kö, 429, paus och lat hämtning (skyddar mot API:ts gräns för antal anrop)
+  const allDynIds = [...Lh.matchAll(/id="(dyn-\d+)"/g)].map(m => m[1]);
+  ok(allDynIds.length >= 11 && maxInflight <= 2, `högst 2 samtidiga prisanrop trots ${allDynIds.length} timpriskort (mätt: ${maxInflight})`);
+  const idOf = prod => cardOf(get('#list').innerHTML, prod).match(/id="(dyn-\d+)"/)[1];
+  const dynOf = prod => get('#' + idOf(prod)).innerHTML;
+  const calls = prod => fetchLog.filter(u => u.includes('prices?product=' + prod)).length;
+  const reloadAll = async ms => { run('load(true)'); await sleep(ms); };
+
+  mode429 = 'twice'; calls429 = 0; fetchLog.length = 0; await reloadAll(600);
+  ok(count(dynOf('GN429'), /class="bar /g) === 24 && calls429 === 3, `HTTP 429 två gånger: sidan väntar och försöker igen tills det går (${calls429} anrop)`);
+  ok(!fetchLog.some(u => u.includes('prices?product=GN429') && !u.includes('date=')), 'vid 429 provas inte standardperioden (det skulle ge fler anrop)');
+  mode429 = 'always'; calls429 = 0; fetchLog.length = 0; await reloadAll(800);
+  const e429 = dynOf('GN429');
+  ok(e429.includes('begränsar antalet anrop just nu (HTTP 429)') && e429.includes('data-retry="') && calls429 === 3, `HTTP 429 hela tiden: tydligt meddelande med "Försök igen" efter 3 anrop (${calls429})`);
+  ok(!fetchLog.some(u => u.includes('prices?product=GN429') && !u.includes('date=')), 'inte heller då provas standardperioden');
+  mode429 = 'off'; calls429 = 0;
+  get('#list').onclick({ target: { closest: sel => sel === '[data-retry]' ? { dataset: { retry: idOf('GN429') } } : null } }); await sleep(300);
+  ok(count(dynOf('GN429'), /class="bar /g) === 24, '"Försök igen" hämtar om och visar diagrammet');
+
+  // paus efter datumbyte + hämtning först när kortet närmar sig skärmen
+  run('HYDRATE_DELAY_MS = 150'); ioAuto = false; ioObserved.length = 0;
+  const before = fetchLog.length;
+  run(`setDate('2026-11-21')`); run(`setDate('2026-11-22')`); run(`setDate('2026-11-23')`); await sleep(60);
+  ok(fetchLog.length === before, 'snabb bläddring bland datum skickar inga anrop under pausen');
+  await sleep(300);
+  ok(ioObserved.length >= 11 && fetchLog.length === before, 'efter pausen väntar korten på att komma nära skärmen (inga anrop än)');
+  ioInstance.cb([{ isIntersecting: true, target: { id: ioObserved[0] } }]); await sleep(200);
+  const newPrice = fetchLog.slice(before).filter(u => u.includes('/prices?'));
+  ok(newPrice.some(u => u.includes('date=2026-11-23')) && !newPrice.some(u => u.includes('date=2026-11-21') || u.includes('date=2026-11-22')), 'bara det synliga kortet hämtar, och bara för det slutliga datumet');
+  ok(newPrice.filter(u => u.includes('date=')).length === 1, 'exakt ett datum-anrop för det synliga kortet');
+  run('HYDRATE_DELAY_MS = 0'); ioAuto = true;
+  withHistory = false; run(`setDate('${DAY}')`); run('load(true)'); await sleep(300);
 
   // installera som app: knappen visas bara när webbläsaren erbjuder installation
   ok(get('#install').hidden !== false && typeof listeners.beforeinstallprompt === 'function', 'installationsknappen är dold tills webbläsaren erbjuder installation');
