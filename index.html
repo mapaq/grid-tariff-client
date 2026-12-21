@@ -2,7 +2,7 @@
 <html lang="sv">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>Elnätspriser Göteborg</title>
 <link rel="manifest" href="manifest.webmanifest">
 <link rel="icon" href="icons/icon.svg" type="image/svg+xml">
@@ -39,8 +39,18 @@ body.env-uat{--env:#b26a00}
 html{-webkit-text-size-adjust:100%}
 body{margin:0;background:var(--bg);color:var(--text);font:15px/1.45 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif}
 header.top{position:sticky;top:0;z-index:5;background:var(--surface);border-bottom:1px solid var(--line);border-top:4px solid var(--env)}
-.wrap{max-width:1160px;margin:0 auto;padding:0 16px}
-.bar-row{display:flex;flex-wrap:wrap;gap:10px 16px;align-items:center;padding:10px 0}
+.wrap{max-width:1160px;margin:0 auto;padding:0 max(16px,env(safe-area-inset-right)) 0 max(16px,env(safe-area-inset-left))}
+.hwrap{display:flex;flex-wrap:wrap;gap:10px 16px;align-items:center;padding:10px 0}
+.hrow{display:contents}
+.panel{display:contents}
+#filterBtn{display:none}
+.cnt{display:inline-block;min-width:18px;margin-left:6px;padding:0 5px;border-radius:99px;background:var(--accent);color:#fff;font-size:11px;font-weight:700;line-height:18px;text-align:center}
+details.about{margin:0;padding:8px 0 0;font-size:12px}
+details.about>summary{display:flex;flex-wrap:wrap;gap:2px 12px;align-items:center;list-style:none;cursor:pointer;color:var(--muted)}
+details.about>summary::-webkit-details-marker{display:none}
+details.about>summary::after{content:'▾';margin-left:auto;color:var(--muted)}
+details.about[open]>summary::after{content:'▴'}
+details.about .infoline{padding:6px 0 0}
 h1{font-size:18px;margin:0 auto 0 0;font-weight:650;letter-spacing:-.01em}
 h1 small{display:block;font-size:12px;font-weight:400;color:var(--muted);letter-spacing:0}
 .ctl{display:flex;align-items:center;gap:6px;flex-wrap:wrap}
@@ -56,10 +66,10 @@ input,select,.btn{font:inherit;color:var(--text);background:var(--surface);borde
 .btn{cursor:pointer}
 .btn:hover,.seg button:hover:not([aria-pressed=true]){background:var(--gray-soft)}
 input[type=search]{width:190px}
-.infoline{font-size:12px;color:var(--muted);padding:0 0 10px;display:flex;flex-wrap:wrap;gap:4px 14px}
+.infoline{font-size:12px;color:var(--muted);display:flex;flex-wrap:wrap;gap:4px 14px}
 .envtag{font-weight:650;color:var(--env)}
 
-main{max-width:1160px;margin:0 auto;padding:16px}
+main{max-width:1160px;margin:0 auto;padding:16px max(16px,env(safe-area-inset-right)) 16px max(16px,env(safe-area-inset-left))}
 .grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(100%,430px),1fr));gap:14px;align-items:start}
 .card{background:var(--surface);border:1px solid var(--line);border-radius:12px;padding:14px 16px}
 .card.expired{opacity:.7}
@@ -107,9 +117,6 @@ details.raw>summary{font-weight:600;color:var(--text)}
 .legend .sw.preview{background:repeating-linear-gradient(135deg,var(--preview) 0 3px,transparent 3px 6px);box-shadow:inset 0 0 0 1.5px var(--preview)}
 .legend .sw.plain{background:var(--bar)}
 .legend small{color:var(--muted)}
-.daynav{display:flex;align-items:center;justify-content:space-between;gap:8px;margin:8px 0 0}
-.daynav .btn{padding:4px 10px;font-size:13px}
-.daynav .d{font-weight:600;font-size:13px;text-align:center;flex:1}
 .axis{display:grid;grid-template-columns:repeat(24,1fr);gap:2px;font-size:10px;color:var(--muted);text-align:center;margin-top:2px}
 details{margin-top:6px;font-size:12px;color:var(--muted)}
 details summary{cursor:pointer}
@@ -121,48 +128,78 @@ pre{max-height:220px;overflow:auto;background:var(--gray-soft);padding:8px;borde
 .state.err b{color:#c0392b}
 footer{max-width:1160px;margin:8px auto 40px;padding:0 16px;font-size:12px;color:var(--muted)}
 footer a{color:var(--accent)}
-@media (max-width:560px){ input[type=search]{width:100%} h1{width:100%} }
+/* mobil: smalt fast huvud (rubrik + miljö, datum + Filter); resten i en panel som fälls ut */
+@media (max-width:720px){
+  .hwrap{display:block;padding:0}
+  .hrow{display:flex;align-items:center;gap:8px;padding:6px 0}
+  .hrow.top1{padding-bottom:0}
+  h1{font-size:16px;flex:1;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  h1 small{display:none}
+  .dates{flex:1;min-width:0;flex-wrap:nowrap}
+  .dates>label{display:none}
+  .dates input[type=date]{flex:1;min-width:0}
+  .btn,.seg button{min-height:40px}
+  input,select{min-height:40px;font-size:16px}   /* 16 px hindrar iOS från att zooma in vid fokus */
+  #filterBtn{display:inline-flex;align-items:center}
+  .panel{display:none;flex-direction:column;gap:8px;padding:6px 0 10px}
+  .panel.open{display:flex}
+  .panel .ctl{flex-wrap:nowrap}
+  .panel .ctl.stack{flex-direction:column;align-items:stretch}
+  .panel .ctl.stack>label{font-size:12px}
+  .panel .seg{flex:1}
+  .panel .seg button{flex:1}
+  input[type=search]{width:100%}
+}
+@media (max-width:720px){ footer{margin-bottom:calc(24px + env(safe-area-inset-bottom))} }
 </style>
 </head>
 <body class="env-prod">
 <header class="top">
   <div class="wrap">
-    <div class="bar-row">
-      <h1>Elnätspriser Göteborg<small>Göteborg Energi Nät – tariffer och timpriser</small></h1>
-      <div class="ctl" role="group" aria-label="Miljö">
-        <div class="seg">
+    <div class="hwrap">
+      <div class="hrow top1">
+        <h1>Elnätspriser Göteborg<small>Göteborg Energi Nät – tariffer och timpriser</small></h1>
+        <div class="seg" role="group" aria-label="Miljö">
           <button type="button" data-env="uat" aria-pressed="false">UAT</button>
           <button type="button" data-env="prod" aria-pressed="true">Prod</button>
         </div>
       </div>
-      <div class="ctl">
-        <label for="date">Datum</label>
-        <button class="btn" id="prev" title="Föregående dag" aria-label="Föregående dag">‹</button>
-        <input type="date" id="date">
-        <button class="btn" id="next" title="Nästa dag" aria-label="Nästa dag">›</button>
-        <button class="btn" id="todayBtn">Idag</button>
-      </div>
-      <div class="ctl">
-        <label for="filter">Visa</label>
-        <select id="filter">
-          <option value="active">Gäller &amp; kommande</option>
-          <option value="now">Gäller valt datum</option>
-          <option value="all">Alla (inkl. utgångna)</option>
-        </select>
-        <input type="search" id="q" placeholder="Sök namn / produktkod" aria-label="Sök">
-      </div>
-      <div class="ctl">
-        <div class="seg" role="group" aria-label="Moms">
-          <button type="button" data-vat="inc" aria-pressed="true">Inkl. moms</button>
-          <button type="button" data-vat="ex" aria-pressed="false">Exkl. moms</button>
+      <div class="hrow">
+        <div class="ctl dates">
+          <label for="date">Datum</label>
+          <button class="btn" id="prev" title="Föregående dag" aria-label="Föregående dag">‹</button>
+          <input type="date" id="date">
+          <button class="btn" id="next" title="Nästa dag" aria-label="Nästa dag">›</button>
+          <button class="btn" id="todayBtn">Idag</button>
         </div>
-        <button class="btn" id="refresh" title="Hämta om från API:t" aria-label="Hämta om">↻</button>
-        <button class="btn" id="install" hidden title="Installera som app på startskärmen">Installera appen</button>
+        <button type="button" class="btn" id="filterBtn" aria-expanded="false" aria-controls="filters">Filter<span class="cnt" id="filterCnt" hidden></span></button>
+      </div>
+      <div class="panel" id="filters">
+        <div class="ctl stack">
+          <label for="filter">Visa</label>
+          <select id="filter">
+            <option value="active">Gäller &amp; kommande</option>
+            <option value="now">Gäller valt datum</option>
+            <option value="all">Alla (inkl. utgångna)</option>
+          </select>
+          <input type="search" id="q" placeholder="Sök namn / produktkod" aria-label="Sök">
+        </div>
+        <div class="ctl">
+          <div class="seg" role="group" aria-label="Moms">
+            <button type="button" data-vat="inc" aria-pressed="true">Inkl. moms</button>
+            <button type="button" data-vat="ex" aria-pressed="false">Exkl. moms</button>
+          </div>
+          <button class="btn" id="refresh" title="Hämta om från API:t" aria-label="Hämta om">↻</button>
+          <button class="btn" id="install" hidden title="Installera som app på startskärmen">Installera appen</button>
+        </div>
       </div>
     </div>
-    <div class="infoline" id="info"></div>
   </div>
 </header>
+
+<div class="wrap">
+  <details class="about"><summary id="infoSum"></summary><div class="infoline" id="info"></div></details>
+</div>
 
 <main id="list"><div class="state">Hämtar tariffer…</div></main>
 
@@ -305,7 +342,7 @@ async function load(force = false){
   }
   if (cache[env]) return render();
   $('#list').innerHTML = `<div class="state">Hämtar tariffer från ${esc(HOSTS[env])}…</div>`;
-  $('#info').innerHTML = '';
+  $('#info').innerHTML = ''; $('#infoSum').innerHTML = '';
   try {
     const tUrl = apiUrl(env, 'tariffs');
     const [t, info] = await Promise.all([getJson(tUrl), getJson(apiUrl(env, 'info')).catch(() => null)]);
@@ -513,8 +550,7 @@ function card(t, pats){
     const stD = tariffStatus(t, dd);
     const validity = stD === 'upcoming' ? `<div class="note">Tariffen börjar gälla ${esc(d10(t.validPeriod.fromIncluding))}. Priserna för ${esc(dd)} gäller alltså inte än.</div>`
       : stD === 'expired' ? `<div class="note">Tariffen gick ut ${esc(addDays(d10(t.validPeriod.toExcluding), -1))}. Priserna för ${esc(dd)} gäller inte längre.</div>` : '';
-    powerHtml += `<div class="chart-title"><span><b>${esc(c.name || 'Timpris')}</b></span><span>${esc(c.unit || '')}</span></div>
-      <div class="daynav"><button type="button" class="btn" data-step="-1" data-from="${esc(dd)}" aria-label="Föregående dag">‹ Förra dagen</button><span class="d">${esc(dateLabel(dd))}</span><button type="button" class="btn" data-step="1" data-from="${esc(dd)}" aria-label="Nästa dag">Nästa dag ›</button></div>
+    powerHtml += `<div class="chart-title"><span><b>${esc(c.name || 'Timpris')}</b> · ${esc(dateLabel(dd))}</span><span>${esc(c.unit || '')}</span></div>
       ${validity}<div id="${id}" class="hint">Hämtar timpriser…</div>`;
   }
 
@@ -587,11 +623,12 @@ function tariffRawDetails(t){
 function renderInfo(){
   const d = cache[state.env], i = d?.info;
   const upd = i?.tariffDataLastUpdated ? new Date(i.tariffDataLastUpdated).toLocaleString('sv-SE', { timeZone: TZ, dateStyle: 'medium', timeStyle: 'short' }) : null;
-  $('#info').innerHTML = `<span class="envtag">${state.env.toUpperCase()}</span><span>${esc(HOSTS[state.env])}</span>`
-    + (i ? `<span>${esc(i.operator)}</span><span>API v${esc(i.apiVersion)} · impl. ${esc(i.implementationVersion)}</span>` : '')
+  // sammanfattningen (alltid synlig, en rad) och detaljerna (fälls ut)
+  $('#infoSum').innerHTML = `<span class="envtag">${state.env.toUpperCase()}</span><span>${esc(HOSTS[state.env])}</span>`
+    + (d?.fetchedAt ? `<span>Live från API:t · hämtad kl ${esc(fmtClock(d.fetchedAt))}</span>` : '');
+  $('#info').innerHTML = (i ? `<span>${esc(i.operator)}</span><span>API v${esc(i.apiVersion)} · impl. ${esc(i.implementationVersion)}</span>` : '')
     + (upd ? `<span>Tariffdata uppdaterad ${esc(upd)}</span>` : '')
     + (d ? `<span>${d.tariffs.length} tariffer</span>` : '');
-  if (d?.fetchedAt) $('#info').innerHTML += `<span>Live från API:t · hämtad kl ${esc(fmtClock(d.fetchedAt))}</span>`;
 }
 function render(){
   const d = cache[state.env];
@@ -624,6 +661,9 @@ function syncControls(){
   $('#date').value = state.date;
   $('#filter').value = state.filter;
   document.body.className = 'env-' + state.env;
+  // antal filter som avviker från standardvärdena, så att man ser dem även när panelen är hopfälld
+  const n = (state.filter !== 'active') + (state.q.trim() ? 1 : 0) + (state.vat === 'ex' ? 1 : 0);
+  $('#filterCnt').hidden = !n; $('#filterCnt').textContent = String(n);
 }
 document.querySelectorAll('[data-env]').forEach(b => b.onclick = () => {
   if (state.env === b.dataset.env) return;
@@ -637,19 +677,33 @@ $('#date').onchange = e => setDate(e.target.value);
 $('#prev').onclick = () => setDate(addDays(state.date, -1));
 $('#next').onclick = () => setDate(addDays(state.date, 1));
 $('#todayBtn').onclick = () => setDate(today());
-$('#filter').onchange = e => { state.filter = e.target.value; render(); };
+$('#filter').onchange = e => { state.filter = e.target.value; syncControls(); render(); };
 let qTimer;
-$('#q').oninput = e => { clearTimeout(qTimer); qTimer = setTimeout(() => { state.q = e.target.value; render(); }, 150); };
+$('#q').oninput = e => { clearTimeout(qTimer); qTimer = setTimeout(() => { state.q = e.target.value; syncControls(); render(); }, 150); };
+$('#q').onkeydown = e => { if (e.key === 'Enter') { setPanel(false); if (e.target.blur) e.target.blur(); } };
+
+// Filterpanelen (mobil): fälls ut med knappen "Filter" och stängs vid scroll, Escape, klick på listan eller Enter i sökfältet
+let panelOpen = false, panelY = 0;
+function setPanel(open){
+  panelOpen = open;
+  panelY = open && typeof scrollY === 'number' ? scrollY : 0;
+  $('#filters').className = 'panel' + (open ? ' open' : '');
+  $('#filterBtn').setAttribute('aria-expanded', String(open));
+}
+$('#filterBtn').onclick = () => setPanel(!panelOpen);
+if (typeof addEventListener === 'function') {
+  addEventListener('scroll', () => { if (panelOpen && Math.abs(scrollY - panelY) > 40) setPanel(false); }, { passive: true });
+}
 $('#refresh').onclick = () => load(true);
-// bläddra dag för dag direkt i timpriskorten, och med piltangenterna
+// hoppknapparna i timpriskorten byter sidans datum; piltangenterna bläddrar dag för dag
 $('#list').onclick = e => {
+  setPanel(false);
   const c = e.target && e.target.closest ? e.target : null;
   const g = c && c.closest('[data-goto]');
   if (g) return setDate(g.dataset.goto);
-  const b = c && c.closest('[data-step]');
-  if (b) setDate(addDays(b.dataset.from || state.date, +b.dataset.step));
 };
 document.onkeydown = e => {
+  if (e.key === 'Escape') return setPanel(false);
   if (e.altKey || e.ctrlKey || e.metaKey || e.shiftKey) return;
   if (/^(INPUT|SELECT|TEXTAREA)$/.test(e.target?.tagName || '')) return;
   if (e.key === 'ArrowLeft') setDate(addDays(state.date, -1));
