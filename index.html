@@ -4,6 +4,15 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Elnätspriser Göteborg</title>
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icons/icon.svg" type="image/svg+xml">
+<link rel="icon" href="icons/icon-192.png" type="image/png" sizes="192x192">
+<link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
+<meta name="theme-color" content="#f5f7f9" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#0e1317" media="(prefers-color-scheme: dark)">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="Elnätspriser">
 <style>
 :root{
   --bg:#f5f7f9; --surface:#ffffff; --text:#15202b; --muted:#5b6978; --line:#e1e6eb;
@@ -42,6 +51,7 @@ h1 small{display:block;font-size:12px;font-weight:400;color:var(--muted);letter-
 .seg button[aria-pressed=true]{background:var(--accent);color:#fff}
 .seg button[data-env=uat][aria-pressed=true]{background:#b26a00}
 .seg button[data-env=prod][aria-pressed=true]{background:#14703f}
+[hidden]{display:none!important}
 input,select,.btn{font:inherit;color:var(--text);background:var(--surface);border:1px solid var(--line);border-radius:8px;padding:6px 10px}
 .btn{cursor:pointer}
 .btn:hover,.seg button:hover:not([aria-pressed=true]){background:var(--gray-soft)}
@@ -147,6 +157,7 @@ footer a{color:var(--accent)}
           <button type="button" data-vat="ex" aria-pressed="false">Exkl. moms</button>
         </div>
         <button class="btn" id="refresh" title="Hämta om från API:t" aria-label="Hämta om">↻</button>
+        <button class="btn" id="install" hidden title="Installera som app på startskärmen">Installera appen</button>
       </div>
     </div>
     <div class="infoline" id="info"></div>
@@ -644,6 +655,23 @@ document.onkeydown = e => {
   if (e.key === 'ArrowLeft') setDate(addDays(state.date, -1));
   else if (e.key === 'ArrowRight') setDate(addDays(state.date, 1));
 };
+
+/* ---------- installera som app (PWA) ---------- */
+// Webbläsare som stöder det skickar beforeinstallprompt när sidan går att installera; då visas knappen "Installera appen".
+// Övriga (t.ex. iPhone) installerar via webbläsarens meny: "Lägg till på hemskärmen" / "Installera app".
+let installPrompt = null;
+if (typeof addEventListener === 'function') {
+  addEventListener('beforeinstallprompt', e => { e.preventDefault(); installPrompt = e; $('#install').hidden = false; });
+  addEventListener('appinstalled', () => { installPrompt = null; $('#install').hidden = true; });
+}
+$('#install').onclick = async () => {
+  if (!installPrompt) return;
+  const p = installPrompt; installPrompt = null; $('#install').hidden = true;
+  try { await p.prompt(); } catch {}
+};
+if (typeof navigator !== 'undefined' && 'serviceWorker' in navigator && /^https?:$/.test(location.protocol)) {
+  navigator.serviceWorker.register('sw.js').catch(() => {});
+}
 
 syncControls();
 load();

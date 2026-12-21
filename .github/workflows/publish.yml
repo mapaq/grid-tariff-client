@@ -19,10 +19,12 @@ jobs:
           node-version: 22
       - name: Sidtester (index.html)
         run: node tests/page.test.js
+      - name: Installationstester (manifest, ikoner, service worker)
+        run: node tests/pwa.test.js
 
   deploy:
     # Publicerar bara från main (push eller manuell körning) – aldrig för pull requests.
-    # Sidan är en enda statisk fil som anropar API:t direkt från webbläsaren, så det finns inget att generera.
+    # Sidan är statisk (index.html + manifest, ikoner och service worker) och anropar API:t direkt från webbläsaren, så det finns inget att generera.
     if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
     needs: test
     runs-on: ubuntu-latest
@@ -39,7 +41,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: Bygg sajten
-        run: mkdir _site && cp index.html _site/index.html
+        run: mkdir _site && cp -r index.html manifest.webmanifest sw.js icons _site/
       - uses: actions/configure-pages@v5
       - uses: actions/upload-pages-artifact@v3
         with:

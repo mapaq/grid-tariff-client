@@ -93,6 +93,7 @@ const ok = (cond, msg) => { console.log((cond ? '  PASS ' : '  FAIL ') + msg); i
 async function suite() {
   const els = {}, fetchLog = [];
   let uatFailure = 'cors';
+  const listeners = {};
   const el = () => ({ innerHTML: '', className: '', value: '', style: {}, isConnected: true, dataset: {}, setAttribute() {} });
   const get = k => els[k] || (els[k] = el());
   let pricesShape = 'nested';
@@ -102,6 +103,7 @@ async function suite() {
     document: { body: { className: '' }, querySelector: s => get(s), querySelectorAll: () => [], getElementById: id => get('#' + id) },
     localStorage: { getItem: () => null, setItem() {} },
     location: { protocol: 'http:', search: '' },
+    addEventListener: (t, f) => { listeners[t] = f; },
     fetch: async url => {
       fetchLog.push(url);
       if (url.startsWith(UAT)) {
@@ -211,6 +213,16 @@ async function suite() {
   ok(run('state.date') === DAY, 'piltangent vänster går bakåt ett dygn');
   ctx.document.onkeydown({ key: 'ArrowRight', target: { tagName: 'INPUT' } });
   ok(run('state.date') === DAY, 'piltangenter ignoreras i inmatningsfält');
+
+  // installera som app: knappen visas bara när webbläsaren erbjuder installation
+  ok(get('#install').hidden !== false && typeof listeners.beforeinstallprompt === 'function', 'installationsknappen är dold tills webbläsaren erbjuder installation');
+  let prompted = 0, prevented = 0;
+  listeners.beforeinstallprompt({ preventDefault: () => prevented++, prompt: async () => { prompted++; } });
+  ok(get('#install').hidden === false && prevented === 1, 'knappen "Installera appen" visas när beforeinstallprompt kommer');
+  await get('#install').onclick();
+  ok(prompted === 1 && get('#install').hidden === true, 'klick öppnar webbläsarens installationsdialog och döljer knappen');
+  listeners.beforeinstallprompt({ preventDefault() {}, prompt: async () => {} }); listeners.appinstalled();
+  ok(get('#install').hidden === true, 'knappen döljs när appen har installerats');
 
   // fel mot UAT: nätverks-/CORS-fel och HTTP-fel ger tydliga meddelanden och en "Försök igen"-knapp
   run(`state.env='uat'; load()`); await sleep(200);

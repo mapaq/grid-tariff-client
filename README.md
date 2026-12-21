@@ -18,7 +18,7 @@ their **UAT** and **Prod** environments.
 
 ## How it works
 
-The page is a single static file, `index.html`. The browser calls the Göteborg Energi API directly
+The page is a static site (`index.html`, plus a manifest, icons and a small service worker for installing it as an app). The browser calls the Göteborg Energi API directly
 (`https://api.goteborgenergi.cloud/gridtariff/v0/…` for Prod and `https://api.uat.goteborgenergi.cloud/gridtariff/v0/…` for UAT),
 so the data is always fresh. There is no backend, no proxy and no pipeline that generates files.
 
@@ -35,10 +35,23 @@ python3 -m http.server 8000   # Windows: py -m http.server 8000  →  http://loc
 
 Add `?env=uat` to the URL to start in the UAT environment.
 
+## Install as an app (phone)
+
+The page is an installable web app (PWA): it opens full screen from its own icon, without the browser's address bar.
+
+- **Android (Chrome, Ecosia and other Chromium browsers):** open the site, then use the **Installera appen** button in the
+  page header if it appears, or the browser menu → **Install app** / **Add to home screen**.
+- **iPhone/iPad:** open the site, tap the share button → **Add to Home Screen**.
+
+The app shell (the page itself) is cached so it opens without network, but prices and tariffs are always fetched live from the API,
+so they need a connection. Icons live in `icons/` (`icon.svg` and `icon-maskable.svg` are the editable sources; the PNG files are
+rendered from them).
+
 ## Tests
 
 ```
 node tests/page.test.js   # page logic with mocked API responses, no dependencies
+node tests/pwa.test.js    # manifest, icons, service worker
 ```
 
 It runs on every pull request and before every publish.
