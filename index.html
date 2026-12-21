@@ -492,6 +492,28 @@ function tariffStatus(t, date){
   if (e && date >= e) return 'expired';
   return 'active';
 }
+// En timpriskomponent per prisanrop (samma /prices-adress = samma priser). Finns flera perioder väljs den som gäller valt datum,
+// annars den som ligger närmast. Giltigheten används alltså inte för att dölja priser, bara för att välja namn och enhet.
+function pickDynamics(t, date){
+  const groups = new Map();
+  for (const c of t.powerPrice?.components || []) if (c.type === 'dynamic') { const k = pricePath(c); if (!groups.has(k)) groups.set(k, []); groups.get(k).push(c); }
+  return [...groups.values()].map(cs => {
+    const hit = cs.find(c => inPeriod(date, c.validPeriod));
+    if (hit) return hit;
+    const sorted = cs.slice().sort((a, b) => (d10(a.validPeriod?.fromIncluding) || '').localeCompare(d10(b.validPeriod?.fromIncluding) || ''));
+    return date < (d10(sorted[0].validPeriod?.fromIncluding) || '') ? sorted[0] : sorted[sorted.length - 1];
+  });
+}
+// Notis när valt datum ligger utanför en giltighetsperiod. Priser visas ändå om API:t har dem.
+function validityNote(what, vp, date){
+  const st = tariffStatus({ validPeriod: vp }, date);
+  if (st === 'active') return '';
+  if (st === 'upcoming') {
+    const from = d10(vp.fromIncluding);
+    return from > today() ? `${what} börjar gälla ${from}. Priserna för ${date} gäller alltså inte än.` : `${what} började gälla ${from}. Priserna för ${date} ligger före det.`;
+  }
+  return `${what} gick ut ${addDays(d10(vp.toExcluding), -1)}. Priserna för ${date} gäller inte längre.`;
+}
 const priceOf = c => c?.price ? (state.vat === 'inc' ? c.price.priceIncVat : c.price.priceExVat) : null;
 const sec = (title, inner) => inner ? `<div class="sec"><h4>${title}</h4>${inner}</div>` : '';
 
@@ -527,7 +549,7 @@ function card(t, pats){
   // effekt
   const power = (t.powerPrice?.components || []).filter(valid);
   const peaks = power.filter(c => c.type !== 'dynamic');
-  const dyns = power.filter(c => c.type === 'dynamic');
+  const dyns = pickDynamics(t, state.date);   // timpriser visas för valt datum även om komponenten inte gällde då (historik)
   let powerHtml = peaks.map(c => {
     const v = priceOf(c);
     const own = periodText(c.validPeriod);
@@ -547,9 +569,8 @@ function card(t, pats){
     const id = 'dyn-' + dynJobs.length;
     const dd = state.date;   // timpriser visas för valt datum, även om tariffen inte gäller då
     dynJobs.push({ id, comp: c, ref: dd, tariff: t });
-    const stD = tariffStatus(t, dd);
-    const validity = stD === 'upcoming' ? `<div class="note">Tariffen börjar gälla ${esc(d10(t.validPeriod.fromIncluding))}. Priserna för ${esc(dd)} gäller alltså inte än.</div>`
-      : stD === 'expired' ? `<div class="note">Tariffen gick ut ${esc(addDays(d10(t.validPeriod.toExcluding), -1))}. Priserna för ${esc(dd)} gäller inte längre.</div>` : '';
+    const vn = validityNote('Tariffen', t.validPeriod, dd) || validityNote('Timpriset', c.validPeriod, dd);
+    const validity = vn ? `<div class="note">${esc(vn)}</div>` : '';
     powerHtml += `<div class="chart-title"><span><b>${esc(c.name || 'Timpris')}</b> · ${esc(dateLabel(dd))}</span><span>${esc(c.unit || '')}</span></div>
       ${validity}<div id="${id}" class="hint">Hämtar timpriser…</div>`;
   }
@@ -566,31 +587,45 @@ function card(t, pats){
   </article>`;
 }
 
+// Hämtar timpriserna för job.ref. Först anropet med date; ger det inget för dagen (tomt svar eller fel) provas API:ts
+// standardperiod, som kan innehålla dagen även om date-parametern inte ger historik.
+async function loadDay(job){
+  const { comp, ref } = job;
+  const read = (json, url) => {
+    const pts = extractPoints(json), hourObjs = bucketHours(pts, ref);
+    return { json, url, pts, hourObjs, any: hourObjs.some(h => pickVat(h) != null) };
+  };
+  const dateUrl = apiUrl(state.env, pricePath(comp, ref)), defUrl = apiUrl(state.env, pricePath(comp, null));
+  let first = null, firstErr = null, def = null;
+  try { first = read(await fetchPrices(comp, ref), dateUrl); } catch (e) { firstErr = e; }
+  if (first?.any) return first;
+  try { def = read(await fetchPrices(comp, null), defUrl); } catch (e) { if (firstErr) throw firstErr; }
+  if (def?.any) return { ...def, viaDefault: true };
+  if (!first && !def) throw firstErr;
+  const shown = first || def;
+  return { ...shown, any: false, range: priceRange(def?.pts || []) || priceRange(first?.pts || []), firstErr };
+}
 async function hydrate(job, token){
   const el = document.getElementById(job.id);
   if (!el) return;
-  const fail = (msg, raw) => { if (token === renderToken && el.isConnected) el.innerHTML = `<p class="hint">${msg}</p>` + (raw ? rawDetails(raw, job) : ''); };
+  const fail = (msg, raw, url) => { if (token === renderToken && el.isConnected) el.innerHTML = `<p class="hint">${msg}</p>` + (raw ? rawDetails(raw, url) : ''); };
   try {
-    const json = await fetchPrices(job.comp, job.ref);
+    const r = await loadDay(job);
     if (token !== renderToken) return;
-    const pts = extractPoints(json);
-    const hourObjs = bucketHours(pts, job.ref);
-    const hours = hourObjs.map(h => { const v = pickVat(h); return v == null ? null : v; });
-    const kinds = hourObjs.map(h => h.kind);
-    if (!hours.some(v => v != null)) {
-      let r = priceRange(pts);
-      if (!r) {   // inga priser för valt datum: kolla vilka dagar API:t har priser för (standardperioden)
-        try { r = priceRange(extractPoints(await fetchPrices(job.comp, null))); } catch {}
-        if (token !== renderToken) return;
-      }
+    if (!r.any) {
+      const rg = r.range;
       const jump = (d, label) => `<button type="button" class="btn" data-goto="${esc(d)}">${label} ${esc(d)}</button>`;
-      const where = r ? `Servern har priser för ${esc(r.first)}${r.last !== r.first ? ' – ' + esc(r.last) : ''}. ` + [job.ref > r.first ? jump(r.first, 'Gå till första dagen') : '', job.ref < r.last ? jump(r.last, 'Gå till sista dagen') : ''].filter(Boolean).join(' ') : '';
-      return fail(`Inga timpriser för ${esc(job.ref)}.${pts.length ? '' : ' Svaret innehöll inga prispunkter som kunde tolkas.'} ${where}`, json);
+      const where = rg ? `Servern har priser för ${esc(rg.first)}${rg.last !== rg.first ? ' – ' + esc(rg.last) : ''}. ` + [job.ref > rg.first ? jump(rg.first, 'Gå till första dagen') : '', job.ref < rg.last ? jump(rg.last, 'Gå till sista dagen') : ''].filter(Boolean).join(' ') : '';
+      const err = r.firstErr ? ` Anropet med datum gav ett fel: ${esc(r.firstErr.message)}.` : '';
+      return fail(`Inga timpriser för ${esc(job.ref)}.${r.pts.length ? '' : ' Svaret innehöll inga prispunkter som kunde tolkas.'}${err} ${where}`, r.json, r.url);
     }
+    const hours = r.hourObjs.map(h => { const v = pickVat(h); return v == null ? null : v; });
+    const kinds = r.hourObjs.map(h => h.kind);
     const unit = (job.comp.unit ? 'kr/' + job.comp.unit : 'kr');
     const nowH = job.ref === today() ? localDH(new Date()).hour : -1;
+    const via = r.viaDefault ? `<p class="hint">Priserna för ${esc(job.ref)} kommer från API:ts standardperiod (anropet med datum gav inga priser för dagen).</p>` : '';
     el.className = '';
-    el.innerHTML = `<div class="chart-title">${statsHtml(hours, unit)}</div>${legendHtml(hourObjs)}${chartHtml(hours, unit, nowH, kinds)}${rawDetails(json, job)}`;
+    el.innerHTML = `<div class="chart-title">${statsHtml(hours, unit)}</div>${via}${legendHtml(r.hourObjs)}${chartHtml(hours, unit, nowH, kinds)}${rawDetails(r.json, r.url)}`;
   } catch (e) {
     fail(`Kunde inte hämta timpriser: ${esc(e.message)}`);
   }
@@ -608,8 +643,8 @@ function preJson(json){
   return `<pre>${esc(s)}</pre>`;
 }
 // Rådata för timpriser (/prices)
-function rawDetails(json, job){
-  const src = sourceHtml({ url: apiUrl(state.env, pricePath(job.comp, job.ref)) });
+function rawDetails(json, url){
+  const src = sourceHtml({ url });
   return `<details class="raw"><summary>Rådata · timpriser (från /prices)</summary>${src}${preJson(json)}</details>`;
 }
 // Rådata för själva tariffobjektet (/tariffs)
